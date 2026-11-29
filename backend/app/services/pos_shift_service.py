@@ -356,7 +356,6 @@ class PosShiftService:
         else:
             stats = {
                 "total_cash": _money(shift.total_cash),
-                "total_cash_refunds": Decimal("0.00"),
                 "total_wechat": _money(shift.total_wechat),
                 "total_alipay": _money(shift.total_alipay),
                 "total_amount": _money(shift.total_amount),

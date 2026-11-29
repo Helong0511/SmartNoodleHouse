@@ -200,3 +200,30 @@ async def test_my_today_summary_does_not_filter_store_for_unbound_operator():
 
     query = db.scalar.await_args.args[0]
     assert "cashier_shifts.store_id" not in str(query)
+
+
+@pytest.mark.asyncio
+async def test_closed_shift_payload_includes_persisted_cash_refunds(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import app.services.pos_shift_service as shift_service
+
+    shift = SimpleNamespace(
+        id=12, store_id=4, operator_id=9, opening_float=Decimal("100.00"),
+        status="CLOSED", opened_at=None, closed_at=None,
+        total_cash=Decimal("30.00"), total_wechat=Decimal("0.00"),
+        total_alipay=Decimal("0.00"), total_amount=Decimal("30.00"),
+        closing_cash=Decimal("125.00"), cash_difference=Decimal("0.00"),
+        remark=None, closed_by=9,
+    )
+    db = AsyncMock()
+    db.get = AsyncMock(return_value=None)
+    with patch.object(
+        shift_service, "_aggregate_cash_refunds",
+        new_callable=AsyncMock, return_value=Decimal("5.00")
+    ) as aggregate:
+        payload = await PosShiftService.shift_payload(db, shift, live=False)
+
+    aggregate.assert_awaited_once_with(db, cashier_shift_id=12, lock=False)
+    assert payload["total_cash_refunds"] == "5.00"
+    assert payload["expected_cash"] == "125.00"
