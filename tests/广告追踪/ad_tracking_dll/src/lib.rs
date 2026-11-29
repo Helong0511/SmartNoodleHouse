@@ -920,6 +920,9 @@ mod tests {
 
     #[test]
     fn strict_schema_rejects_unknown_fields() {
+        // The test shares process-global key state with parallel tests; initialize
+        // explicitly so this assertion exercises schema validation deterministically.
+        init();
         let now = now_unix().unwrap();
         let payload = serde_json::json!({
             "v": 1, "kid": 1, "iat": now, "exp": now + 3600,
