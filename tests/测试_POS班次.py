@@ -286,3 +286,40 @@ async def test_daily_settlement_surfaces_unattributed_successful_cash_refunds():
     assert report["unattributed_cash_refunds"] == "18.50"
     assert report["total_cash_refunds"] == "0.00"
     assert report["expected_cash"] == "0.00"
+
+
+@pytest.mark.asyncio
+async def test_my_today_summary_surfaces_unattributed_cash_refunds_with_operator_and_store_scope():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from sqlalchemy.dialects import mysql
+
+    db = AsyncMock()
+    db.get = AsyncMock(return_value=SimpleNamespace(store_id=7))
+    db.scalar = AsyncMock(return_value=Decimal("2.00"))
+    refund_result = MagicMock()
+    refund_result.one.return_value = (3, Decimal("21.50"))
+    db.execute = AsyncMock(return_value=refund_result)
+    stats = {
+        "total_cash": Decimal("10.00"),
+        "total_wechat": Decimal("0.00"),
+        "total_alipay": Decimal("0.00"),
+        "total_amount": Decimal("10.00"),
+    }
+    with patch.object(
+        PosShiftService, "get_open_shift", new_callable=AsyncMock, return_value=None
+    ), patch(
+        "app.services.pos_shift_service._aggregate_payments",
+        new_callable=AsyncMock,
+        return_value=stats,
+    ):
+        result = await PosShiftService.my_today_summary(db, operator_id=9)
+
+    query = db.execute.await_args.args[0]
+    compiled = str(query.compile(dialect=mysql.dialect()))
+    assert "cashier_shift_id IS NULL" in compiled
+    assert "payment_refunds.operator_id" in compiled
+    assert "payments.operator_id" in compiled
+    assert "orders.store_id" in compiled
+    assert result["unattributed_cash_refund_count"] == 3
+    assert result["unattributed_cash_refunds"] == "21.50"

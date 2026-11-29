@@ -514,6 +514,33 @@ class PosShiftService:
                 CashierShift.store_id == int(store_id)
             )
         cash_refunds = await db.scalar(cash_refund_query) or Decimal("0.00")
+        unattributed_refunds_query = (
+            select(
+                func.count(PaymentRefund.id),
+                func.coalesce(func.sum(PaymentRefund.amount), 0),
+            )
+            .join(Payment, Payment.id == PaymentRefund.payment_id)
+            .join(Order, Order.id == PaymentRefund.order_id)
+            .where(
+                PaymentRefund.cashier_shift_id.is_(None),
+                Payment.provider == "CASH",
+                Payment.channel == "POS",
+                PaymentRefund.status == "SUCCESS",
+                PaymentRefund.succeeded_at >= start,
+                PaymentRefund.succeeded_at < end,
+                or_(
+                    PaymentRefund.operator_id == int(operator_id),
+                    Payment.operator_id == int(operator_id),
+                ),
+            )
+        )
+        if store_id is not None:
+            unattributed_refunds_query = unattributed_refunds_query.where(
+                Order.store_id == int(store_id)
+            )
+        unattributed_count, unattributed_amount = (
+            await db.execute(unattributed_refunds_query)
+        ).one()
         return {
             "date": start.date().isoformat(),
             "operator_id": operator_id,
@@ -522,6 +549,10 @@ class PosShiftService:
             "shift_id": shift.id if shift else None,
             "total_cash": str(stats["total_cash"]),
             "total_cash_refunds": str(_money(Decimal(str(cash_refunds)))),
+            "unattributed_cash_refund_count": int(unattributed_count or 0),
+            "unattributed_cash_refunds": str(
+                _money(Decimal(str(unattributed_amount or 0)))
+            ),
             "total_wechat": str(stats["total_wechat"]),
             "total_alipay": str(stats["total_alipay"]),
             "total_amount": str(stats["total_amount"]),
