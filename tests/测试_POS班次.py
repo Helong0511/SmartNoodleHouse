@@ -264,7 +264,6 @@ async def test_close_shift_refuses_unattributed_legacy_successful_cash_refund():
 
 @pytest.mark.asyncio
 async def test_daily_settlement_surfaces_unattributed_successful_cash_refunds():
-    from datetime import timezone
     from sqlalchemy.dialects import mysql
 
     shifts_result = MagicMock()
