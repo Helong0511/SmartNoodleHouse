@@ -260,3 +260,30 @@ async def test_close_shift_refuses_unattributed_legacy_successful_cash_refund():
 
     assert exc.value.code == 40911
     assert "未绑定收银班次" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_daily_settlement_surfaces_unattributed_successful_cash_refunds():
+    from datetime import timezone
+    from sqlalchemy.dialects import mysql
+
+    shifts_result = MagicMock()
+    shifts_result.scalars.return_value.all.return_value = []
+    refunds_result = MagicMock()
+    refunds_result.one.return_value = (2, Decimal("18.50"))
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=[shifts_result, refunds_result])
+
+    report = await PosShiftService.daily_settlement(
+        db, store_id=7, date_str="2026-11-28"
+    )
+
+    query = db.execute.await_args_list[1].args[0]
+    compiled = str(query.compile(dialect=mysql.dialect()))
+    assert "cashier_shift_id IS NULL" in compiled
+    assert "succeeded_at" in compiled
+    assert "orders.store_id" in compiled
+    assert report["unattributed_cash_refund_count"] == 2
+    assert report["unattributed_cash_refunds"] == "18.50"
+    assert report["total_cash_refunds"] == "0.00"
+    assert report["expected_cash"] == "0.00"

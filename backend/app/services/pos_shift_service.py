@@ -439,6 +439,32 @@ class PosShiftService:
         sum_alipay = sum(Decimal(i["total_alipay"]) for i in items)
         sum_total = sum(Decimal(i["total_amount"]) for i in items)
         sum_float = sum(Decimal(i["opening_float"]) for i in items)
+
+        # Historical cash refunds created before shift attribution was deployed
+        # cannot be safely assigned to a cashier shift from timestamps alone.
+        # Surface them separately for reconciliation; never silently fold them
+        # into a shift's expected cash or the attributed refund total.
+        unattributed_query = (
+            select(
+                func.count(PaymentRefund.id),
+                func.coalesce(func.sum(PaymentRefund.amount), 0),
+            )
+            .join(Payment, Payment.id == PaymentRefund.payment_id)
+            .join(Order, Order.id == PaymentRefund.order_id)
+            .where(
+                PaymentRefund.cashier_shift_id.is_(None),
+                Payment.provider == "CASH",
+                Payment.channel == "POS",
+                PaymentRefund.status == "SUCCESS",
+                PaymentRefund.succeeded_at >= start,
+                PaymentRefund.succeeded_at < end,
+            )
+        )
+        if store_id is not None:
+            unattributed_query = unattributed_query.where(Order.store_id == int(store_id))
+        unattributed_count, unattributed_amount = (
+            await db.execute(unattributed_query)
+        ).one()
         return {
             "date": start.date().isoformat(),
             "store_id": store_id,
@@ -446,6 +472,8 @@ class PosShiftService:
             "total_opening_float": str(_money(sum_float)),
             "total_cash": str(_money(sum_cash)),
             "total_cash_refunds": str(_money(sum_cash_refunds)),
+            "unattributed_cash_refund_count": int(unattributed_count or 0),
+            "unattributed_cash_refunds": str(_money(Decimal(str(unattributed_amount or 0)))),
             "expected_cash": str(_money(sum_float + sum_cash - sum_cash_refunds)),
             "total_wechat": str(_money(sum_wechat)),
             "total_alipay": str(_money(sum_alipay)),

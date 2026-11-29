@@ -21,6 +21,15 @@
         <div class="sum-item highlight"><span>收款总计</span><b>¥{{ report.total_amount }}</b></div>
       </div>
 
+      <el-alert
+        v-if="report.unattributed_cash_refund_count > 0"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-top: 12px"
+        :title="`有 ${report.unattributed_cash_refund_count} 笔历史现金退款尚未归属班次，合计 ¥${report.unattributed_cash_refunds}。该金额未计入班次预期现金，请先核对账务。`"
+      />
+
       <el-table :data="report.shifts || []" stripe style="width:100%;margin-top:16px">
         <el-table-column prop="operator_name" label="收银员" min-width="100" />
         <el-table-column prop="opening_float" label="备用金" width="100">
