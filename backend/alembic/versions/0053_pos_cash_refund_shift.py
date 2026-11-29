@@ -103,6 +103,39 @@ def upgrade() -> None:
 def downgrade() -> None:
     conn = op.get_bind()
     inspector = sa.inspect(conn)
+
+    # Restore the historical width only when no persisted state would be truncated.
+    if inspector.has_table("pos_refund_requests"):
+        request_columns = {
+            item["name"]: item for item in inspector.get_columns("pos_refund_requests")
+        }
+        status_column = request_columns.get("status")
+        status_length = getattr(status_column.get("type"), "length", None) if status_column else None
+        if status_column is not None and status_length is not None and status_length > 20:
+            long_status_count = conn.execute(
+                sa.text(
+                    "SELECT COUNT(*) FROM pos_refund_requests "
+                    "WHERE LENGTH(status) > 20"
+                )
+            ).scalar_one()
+            if not long_status_count:
+                if conn.dialect.name == "sqlite":
+                    with op.batch_alter_table("pos_refund_requests") as batch:
+                        batch.alter_column(
+                            "status",
+                            existing_type=sa.String(length=status_length),
+                            type_=sa.String(length=20),
+                            existing_nullable=status_column.get("nullable", False),
+                        )
+                else:
+                    op.alter_column(
+                        "pos_refund_requests",
+                        "status",
+                        existing_type=sa.String(length=status_length),
+                        type_=sa.String(length=20),
+                        existing_nullable=status_column.get("nullable", False),
+                    )
+
     if not inspector.has_table("payment_refunds"):
         return
 
