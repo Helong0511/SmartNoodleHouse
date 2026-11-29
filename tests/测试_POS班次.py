@@ -227,3 +227,36 @@ async def test_closed_shift_payload_includes_persisted_cash_refunds(monkeypatch)
     aggregate.assert_awaited_once_with(db, cashier_shift_id=12, lock=False)
     assert payload["total_cash_refunds"] == "5.00"
     assert payload["expected_cash"] == "125.00"
+
+
+
+@pytest.mark.asyncio
+async def test_close_shift_refuses_unattributed_legacy_successful_cash_refund():
+    from app.core.exceptions import AppException
+    from datetime import timezone
+
+    shift = MagicMock()
+    shift.id = 12
+    shift.operator_id = 9
+    shift.store_id = 4
+    shift.status = "OPEN"
+    shift.opened_at = datetime(2026, 1, 1, 8, 0, tzinfo=timezone.utc)
+
+    locked_result = MagicMock()
+    locked_result.scalar_one_or_none.return_value = shift
+    no_pending_refunds = MagicMock()
+    no_pending_refunds.scalars.return_value.all.return_value = []
+    legacy_success = MagicMock()
+    legacy_success.scalars.return_value.all.return_value = [89]
+    db = AsyncMock()
+    db.execute = AsyncMock(
+        side_effect=[locked_result, no_pending_refunds, legacy_success]
+    )
+
+    with pytest.raises(AppException) as exc:
+        await PosShiftService.close_shift(
+            db, shift, closing_cash=Decimal("100.00"), remark=None, closed_by=9
+        )
+
+    assert exc.value.code == 40911
+    assert "未绑定收银班次" in exc.value.message

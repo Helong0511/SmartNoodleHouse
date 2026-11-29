@@ -308,6 +308,37 @@ class PosShiftService:
         if pending_cash_refunds:
             raise AppException(40910, "仍有现金退款待确认，请完成处理后再交班", status_code=409)
 
+        # Legacy successful cash refunds have no cashier_shift_id, so the normal
+        # shift aggregate cannot include them. If one could belong to this cashier's
+        # current shift, do not silently close with an overstated expected cash total.
+        # Require explicit reconciliation rather than guessing its financial owner.
+        unattributed_successful_cash_refunds = (
+            await db.execute(
+                select(PaymentRefund.id)
+                .join(Payment, Payment.id == PaymentRefund.payment_id)
+                .join(Order, Order.id == PaymentRefund.order_id)
+                .where(
+                    PaymentRefund.cashier_shift_id.is_(None),
+                    Payment.provider == "CASH",
+                    Payment.channel == "POS",
+                    or_(
+                        PaymentRefund.operator_id == int(locked.operator_id),
+                        Payment.operator_id == int(locked.operator_id),
+                    ),
+                    PaymentRefund.created_at >= ensure_local_aware(locked.opened_at),
+                    Order.store_id == int(locked.store_id),
+                    PaymentRefund.status == "SUCCESS",
+                )
+                .with_for_update()
+            )
+        ).scalars().all()
+        if unattributed_successful_cash_refunds:
+            raise AppException(
+                40911,
+                "存在未绑定收银班次的历史现金退款，需先核对归属后再交班",
+                status_code=409,
+            )
+
         # 兼容迁移前尚未绑定班次的待支付单，避免升级窗口内迟到回调漏账。
         pending = (
             await db.execute(
