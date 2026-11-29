@@ -121,6 +121,7 @@ def test_upgrade_widens_pos_refund_request_status_for_reconciliation():
                 item["name"]: item for item in sa.inspect(conn).get_columns("pos_refund_requests")
             }["status"]
             assert status["type"].length == 32
+            assert status["default"] is not None
             # A second upgrade must remain idempotent.
             _run(conn, "upgrade")
             status = {
