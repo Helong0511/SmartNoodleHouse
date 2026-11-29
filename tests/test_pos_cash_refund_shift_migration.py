@@ -128,3 +128,27 @@ def test_upgrade_widens_pos_refund_request_status_for_reconciliation():
             assert status["type"].length == 32
     finally:
         engine.dispose()
+
+
+def test_downgrade_refuses_to_discard_persisted_shift_attribution():
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as conn:
+            _create_schema(conn)
+            _run(conn, "upgrade")
+            conn.exec_driver_sql("INSERT INTO cashier_shifts (id) VALUES (7)")
+            conn.exec_driver_sql(
+                "INSERT INTO payment_refunds (id, status, cashier_shift_id) "
+                "VALUES (1, 'SUCCESS', 7)"
+            )
+            with pytest.raises(RuntimeError, match="Cannot downgrade 0053"):
+                _run(conn, "downgrade")
+            row = conn.exec_driver_sql(
+                "SELECT cashier_shift_id FROM payment_refunds WHERE id = 1"
+            ).scalar_one()
+            assert row == 7
+            assert "cashier_shift_id" in {
+                item["name"] for item in sa.inspect(conn).get_columns("payment_refunds")
+            }
+    finally:
+        engine.dispose()

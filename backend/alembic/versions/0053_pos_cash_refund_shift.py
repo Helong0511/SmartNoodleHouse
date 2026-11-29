@@ -104,6 +104,22 @@ def downgrade() -> None:
     conn = op.get_bind()
     inspector = sa.inspect(conn)
 
+    # Shift attribution is financial audit data. Never discard it during rollback.
+    if inspector.has_table("payment_refunds"):
+        refund_columns = {item["name"] for item in inspector.get_columns("payment_refunds")}
+        if "cashier_shift_id" in refund_columns:
+            attributed_count = conn.execute(
+                sa.text(
+                    "SELECT COUNT(*) FROM payment_refunds "
+                    "WHERE cashier_shift_id IS NOT NULL"
+                )
+            ).scalar_one()
+            if attributed_count:
+                raise RuntimeError(
+                    "Cannot downgrade 0053 while payment_refunds.cashier_shift_id "
+                    "contains attributed refunds; preserve/export the financial attribution first."
+                )
+
     # Restore the historical width only when no persisted state would be truncated.
     if inspector.has_table("pos_refund_requests"):
         request_columns = {
