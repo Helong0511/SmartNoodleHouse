@@ -155,6 +155,9 @@ async def test_my_today_summary_scopes_cash_refunds_to_effective_store():
     db = AsyncMock()
     db.get = AsyncMock(return_value=SimpleNamespace(store_id=7))
     db.scalar = AsyncMock(return_value=Decimal("2.00"))
+    unattributed_result = MagicMock()
+    unattributed_result.one.return_value = (0, Decimal("0.00"))
+    db.execute = AsyncMock(return_value=unattributed_result)
     stats = {
         "total_cash": Decimal("10.00"),
         "total_wechat": Decimal("0.00"),
@@ -183,6 +186,9 @@ async def test_my_today_summary_does_not_filter_store_for_unbound_operator():
     db = AsyncMock()
     db.get = AsyncMock(return_value=SimpleNamespace(store_id=None))
     db.scalar = AsyncMock(return_value=Decimal("2.00"))
+    unattributed_result = MagicMock()
+    unattributed_result.one.return_value = (0, Decimal("0.00"))
+    db.execute = AsyncMock(return_value=unattributed_result)
     stats = {
         "total_cash": Decimal("10.00"),
         "total_wechat": Decimal("0.00"),
