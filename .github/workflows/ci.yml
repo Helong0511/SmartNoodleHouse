@@ -538,6 +538,36 @@ jobs:
       - name: Verify Alipay privacy consent fails closed when platform APIs are absent
         run: node scripts/test_alipay_privacy_fail_closed.cjs
 
+  # Compatibility checks retained because main-protection still requires the
+  # historical contexts. These assert the retired DLL tree stays absent; they
+  # do not build or test the deleted DLL.
+  rust-ad-tracking:
+    name: rust-ad-tracking (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.89.0", "stable"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify retired Rust DLL project remains removed
+        run: |
+          test ! -e tests/广告追踪/ad_tracking_dll
+          echo "Retired ad-tracking DLL tree is absent; no Rust build is required."
+
+  windows-rust-dll:
+    name: windows-rust-dll
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify retired Windows DLL project remains removed
+        shell: pwsh
+        run: |
+          if (Test-Path "tests/广告追踪/ad_tracking_dll") {
+            throw "Retired ad-tracking DLL directory unexpectedly exists"
+          }
+          Write-Host "Retired ad-tracking DLL tree is absent; no Windows DLL build is required."
+
   windows-sapi-dependency:
     name: windows-sapi-dependency
     runs-on: windows-latest
