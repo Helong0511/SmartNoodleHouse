@@ -1,8 +1,0 @@
-{
-  "navigationBarTitleText": "订单详情",
-  "enablePullDownRefresh": true,
-  "backgroundTextStyle": "dark",
-  "usingComponents": {
-    "skeleton": "/components/skeleton/skeleton"
-  }
-}

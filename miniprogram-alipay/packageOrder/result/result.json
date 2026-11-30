@@ -1,7 +1,0 @@
-{
-  "defaultTitle": "订单详情",
-  "pullRefresh": true,
-  "usingComponents": {
-    "skeleton": "/components/skeleton/skeleton"
-  }
-}
