@@ -35,7 +35,11 @@ def upgrade() -> None:
                         existing_type=sa.String(length=status_length),
                         type_=sa.String(length=32),
                         existing_nullable=status_column.get("nullable", False),
-                        existing_server_default=status_column.get("default"),
+                        existing_server_default=(
+                            sa.text(status_column["default"])
+                            if status_column.get("default") is not None
+                            else None
+                        ),
                     )
             else:
                 op.alter_column(
@@ -44,7 +48,11 @@ def upgrade() -> None:
                     existing_type=sa.String(length=status_length),
                     type_=sa.String(length=32),
                     existing_nullable=status_column.get("nullable", False),
-                    existing_server_default=status_column.get("default"),
+                    existing_server_default=(
+                            sa.text(status_column["default"])
+                            if status_column.get("default") is not None
+                            else None
+                        ),
                 )
 
     if not inspector.has_table("payment_refunds"):
@@ -144,7 +152,11 @@ def downgrade() -> None:
                             existing_type=sa.String(length=status_length),
                             type_=sa.String(length=20),
                             existing_nullable=status_column.get("nullable", False),
-                            existing_server_default=status_column.get("default"),
+                            existing_server_default=(
+                            sa.text(status_column["default"])
+                            if status_column.get("default") is not None
+                            else None
+                        ),
                         )
                 else:
                     op.alter_column(
@@ -153,7 +165,11 @@ def downgrade() -> None:
                         existing_type=sa.String(length=status_length),
                         type_=sa.String(length=20),
                         existing_nullable=status_column.get("nullable", False),
-                        existing_server_default=status_column.get("default"),
+                        existing_server_default=(
+                            sa.text(status_column["default"])
+                            if status_column.get("default") is not None
+                            else None
+                        ),
                     )
 
     if not inspector.has_table("payment_refunds"):
