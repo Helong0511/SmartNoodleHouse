@@ -634,35 +634,59 @@ async def payment_channel_stats(
     db: AsyncSession, *, since: datetime, until: datetime | None = None,
     store_id: int | None = None,
 ) -> list[dict]:
-    """按 payment_id/refund_id 合并渠道统计，账本未覆盖的旧记录逐笔补齐。"""
+    """按 payment_id/refund_id 合并渠道统计，时间窗口遵循支付/退款业务时间。"""
     from app.models import FinancialLedger
-    sale_l = select(FinancialLedger.provider, func.count(), func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
-        FinancialLedger.entry_type == "SALE", FinancialLedger.created_at >= since
-    ).group_by(FinancialLedger.provider)
+
+    sale_at = func.coalesce(Payment.paid_at, FinancialLedger.created_at)
+    sale_l = (
+        select(
+            FinancialLedger.provider,
+            func.count(FinancialLedger.id),
+            func.coalesce(func.sum(FinancialLedger.amount), 0),
+        )
+        .select_from(FinancialLedger)
+        .outerjoin(Payment, Payment.id == FinancialLedger.payment_id)
+        .where(FinancialLedger.entry_type == "SALE", sale_at >= since)
+        .group_by(FinancialLedger.provider)
+    )
     sale_p = select(Payment.provider, func.count(), func.coalesce(func.sum(Payment.amount), 0)).where(
         Payment.status.in_(_PAID_PAYMENT), Payment.paid_at >= since,
-        ~select(FinancialLedger.id).where(FinancialLedger.entry_type == "SALE", FinancialLedger.payment_id == Payment.id).exists()
+        ~select(FinancialLedger.id).where(
+            FinancialLedger.entry_type == "SALE", FinancialLedger.payment_id == Payment.id
+        ).exists(),
     ).group_by(Payment.provider)
-    refund_l = select(FinancialLedger.provider, func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
-        FinancialLedger.entry_type == "REFUND", FinancialLedger.created_at >= since
-    ).group_by(FinancialLedger.provider)
+
     refund_at = func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at)
+    refund_ledger_at = func.coalesce(
+        PaymentRefund.succeeded_at, PaymentRefund.created_at, FinancialLedger.created_at
+    )
+    refund_l = (
+        select(FinancialLedger.provider, func.coalesce(func.sum(FinancialLedger.amount), 0))
+        .select_from(FinancialLedger)
+        .outerjoin(PaymentRefund, PaymentRefund.id == FinancialLedger.refund_id)
+        .where(FinancialLedger.entry_type == "REFUND", refund_ledger_at >= since)
+        .group_by(FinancialLedger.provider)
+    )
     refund_p = select(Payment.provider, func.coalesce(func.sum(PaymentRefund.amount), 0)).join(
         Payment, Payment.id == PaymentRefund.payment_id
     ).where(
         PaymentRefund.status == "SUCCESS", refund_at >= since,
-        ~select(FinancialLedger.id).where(FinancialLedger.entry_type == "REFUND", FinancialLedger.refund_id == PaymentRefund.id).exists()
+        ~select(FinancialLedger.id).where(
+            FinancialLedger.entry_type == "REFUND", FinancialLedger.refund_id == PaymentRefund.id
+        ).exists(),
     ).group_by(Payment.provider)
+
     if until is not None:
-        sale_l = sale_l.where(FinancialLedger.created_at < until)
+        sale_l = sale_l.where(sale_at < until)
         sale_p = sale_p.where(Payment.paid_at < until)
-        refund_l = refund_l.where(FinancialLedger.created_at < until)
+        refund_l = refund_l.where(refund_ledger_at < until)
         refund_p = refund_p.where(refund_at < until)
     if store_id is not None:
         sale_l = sale_l.where(FinancialLedger.store_id == store_id)
         refund_l = refund_l.where(FinancialLedger.store_id == store_id)
         sale_p = sale_p.join(Order, Order.id == Payment.order_id).where(Order.store_id == store_id)
         refund_p = refund_p.join(Order, Order.id == PaymentRefund.order_id).where(Order.store_id == store_id)
+
     payments: dict[str, tuple[int, Decimal]] = {}
     refunds: dict[str, Decimal] = {}
     for q in (sale_l, sale_p):
