@@ -237,7 +237,7 @@ async def test_payment_channel_ledger_windows_use_business_event_timestamps():
         str(call.args[0]) for call in db.execute.await_args_list
     ]
     assert "coalesce(payments.paid_at, financial_ledger.created_at)" in sale_ledger_sql
-    assert "payments.paid_at <" in sale_ledger_sql
+    assert "coalesce(payments.paid_at, financial_ledger.created_at) <" in sale_ledger_sql
     assert "coalesce(payment_refunds.succeeded_at, payment_refunds.created_at, financial_ledger.created_at)" in refund_ledger_sql
     assert "payment_refunds.succeeded_at" in refund_ledger_sql
     assert "NOT (EXISTS" in sale_legacy_sql
