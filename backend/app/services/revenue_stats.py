@@ -716,22 +716,14 @@ async def delivery_kpi(
 
     orders = await _period_count()
 
-    # 外卖入账走 financial_ledger（无 Payment 行），KPI 必须读账本而非 Payment 汇总
+    # 外卖订单没有 Payment 行，账本事实与未回填的旧支付事实逐笔合并。
     _channels = ["MEITUAN", "ELEME"]
-    if await _ledger_has_entries_since(db, since=since, until=until, store_id=store_id):
-        gross = await ledger_gross_since(
-            db, since=since, until=until, store_id=store_id, channels=_channels
-        )
-        refunded = await ledger_refunded_since(
-            db, since=since, until=until, store_id=store_id, channels=_channels
-        )
-    else:
-        gross = await gross_revenue_since(
-            db, since=since, until=until, store_id=store_id, channels=_channels
-        )
-        refunded = await refunded_since(
-            db, since=since, until=until, store_id=store_id, channels=_channels
-        )
+    gross = await gross_revenue_since(
+        db, since=since, until=until, store_id=store_id, channels=_channels
+    )
+    refunded = await refunded_since(
+        db, since=since, until=until, store_id=store_id, channels=_channels
+    )
     # 允许负净收入（退款大于收款），与 net_revenue_from_ledger_since 一致
     revenue = money(gross - refunded)
 
