@@ -243,3 +243,21 @@ async def test_payment_channel_ledger_windows_use_business_event_timestamps():
     assert "NOT (EXISTS" in sale_legacy_sql
     assert "NOT (EXISTS" in refund_legacy_sql
 
+@pytest.mark.mysql
+@pytest.mark.asyncio
+async def test_revenue_aggregation_queries_execute_on_mysql(db_session):
+    """Run the mixed ledger/legacy aggregation SQL against the CI MySQL 8 service."""
+    from app.services.revenue_stats import (
+        gross_revenue_since,
+        payment_channel_stats,
+        refunded_since,
+    )
+
+    since = datetime(2026, 8, 1, tzinfo=_TZ)
+    until = datetime(2026, 8, 2, tzinfo=_TZ)
+    assert await gross_revenue_since(db_session, since=since, until=until) == Decimal("0.00")
+    assert await refunded_since(db_session, since=since, until=until) == Decimal("0.00")
+    channels = await payment_channel_stats(db_session, since=since, until=until)
+    assert {item["provider"] for item in channels} >= {"WECHAT", "ALIPAY", "CASH", "MIXED"}
+    assert all(item["count"] == 0 for item in channels)
+
