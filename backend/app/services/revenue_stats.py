@@ -213,8 +213,13 @@ async def gross_revenue_since(
 ) -> Decimal:
     """SALE：汇总账本，并仅补入尚无对应 payment_id 分录的旧支付。"""
     from app.models import FinancialLedger
-    ledger_q = select(func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
-        FinancialLedger.entry_type == "SALE", FinancialLedger.created_at >= since
+    # 对应支付存在时，按真实支付成功时间归属统计期间；无 payment_id 的平台账本沿用入账时间。
+    sale_at = func.coalesce(Payment.paid_at, FinancialLedger.created_at)
+    ledger_q = (
+        select(func.coalesce(func.sum(FinancialLedger.amount), 0))
+        .select_from(FinancialLedger)
+        .outerjoin(Payment, Payment.id == FinancialLedger.payment_id)
+        .where(FinancialLedger.entry_type == "SALE", sale_at >= since)
     )
     legacy_q = select(func.coalesce(func.sum(Payment.amount), 0)).where(
         Payment.status.in_(_PAID_PAYMENT), Payment.paid_at >= since,
@@ -223,7 +228,7 @@ async def gross_revenue_since(
         ).exists(),
     )
     if until is not None:
-        ledger_q = ledger_q.where(FinancialLedger.created_at < until)
+        ledger_q = ledger_q.where(sale_at < until)
         legacy_q = legacy_q.where(Payment.paid_at < until)
     if store_id is not None:
         ledger_q = ledger_q.where(FinancialLedger.store_id == store_id)
@@ -237,15 +242,19 @@ async def gross_revenue_since(
     return money(total)
 
 
-async def refunded_since(
-    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+async def refunded_since(    db: AsyncSession, *, since: datetime, until: datetime | None = None,
     store_id: int | None = None, channels: list[str] | None = None,
 ) -> Decimal:
     """REFUND：按 refund_id 去重合并账本和旧退款，支持同一支付多笔部分退款。"""
     from app.models import FinancialLedger
     refund_at = func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at)
-    ledger_q = select(func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
-        FinancialLedger.entry_type == "REFUND", FinancialLedger.created_at >= since
+    # 对应退款存在时，按退款成功时间归属统计期间；无 refund_id 的平台退款沿用入账时间。
+    refund_ledger_at = func.coalesce(PaymentRefund.succeeded_at, FinancialLedger.created_at)
+    ledger_q = (
+        select(func.coalesce(func.sum(FinancialLedger.amount), 0))
+        .select_from(FinancialLedger)
+        .outerjoin(PaymentRefund, PaymentRefund.id == FinancialLedger.refund_id)
+        .where(FinancialLedger.entry_type == "REFUND", refund_ledger_at >= since)
     )
     legacy_q = select(func.coalesce(func.sum(PaymentRefund.amount), 0)).where(
         PaymentRefund.status == "SUCCESS", refund_at >= since,
@@ -254,7 +263,7 @@ async def refunded_since(
         ).exists(),
     )
     if until is not None:
-        ledger_q = ledger_q.where(FinancialLedger.created_at < until)
+        ledger_q = ledger_q.where(refund_ledger_at < until)
         legacy_q = legacy_q.where(refund_at < until)
     if store_id is not None:
         ledger_q = ledger_q.where(FinancialLedger.store_id == store_id)
@@ -477,8 +486,7 @@ async def store_period_breakdown(
     order_q = select(Order.store_id, func.count()).group_by(Order.store_id)
     order_rows = dict((await db.execute(_order_created_filter(order_q, since, until))).all())
 
-    gross_rows: dict[int, Decimal] = {}
-    refund_rows: dict[int, Decimal] = {}
+    gross_rows: dict[int, Decimal] = {}    refund_rows: dict[int, Decimal] = {}
     for store in stores:
         sid = int(store.id)
         gross_rows[sid] = await gross_revenue_since(db, since=since, until=until, store_id=sid)
@@ -757,20 +765,3 @@ async def delivery_kpi(
         "meituan_orders": await _period_count(DeliveryOrder.platform == "MEITUAN"),
         "eleme_orders": await _period_count(DeliveryOrder.platform == "ELEME"),
     }
-
-
-async def visitor_count_since(
-    db: AsyncSession,
-    *,
-    since: datetime,
-    store_id: int | None = None,
-) -> int:
-    from app.models import Camera, VisitorEvent
-
-    q = select(func.count()).select_from(VisitorEvent).where(VisitorEvent.event_time >= since)
-    if store_id:
-        cam_ids = list(
-            (await db.execute(select(Camera.id).where(Camera.store_id == store_id))).scalars().all()
-        )
-        q = q.where(VisitorEvent.camera_id.in_(cam_ids or [-1]))
-    return int(await db.scalar(q) or 0)
