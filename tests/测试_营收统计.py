@@ -261,3 +261,91 @@ async def test_revenue_aggregation_queries_execute_on_mysql(db_session):
     assert {item["provider"] for item in channels} >= {"WECHAT", "ALIPAY", "CASH", "MIXED"}
     assert all(item["count"] == 0 for item in channels)
 
+
+
+@pytest.mark.mysql
+@pytest.mark.asyncio
+async def test_revenue_aggregation_mysql_mixed_ledger_legacy_and_business_dates(db_session):
+    """验证 MySQL 上部分回填、跨日延迟入账、部分退款及门店/渠道隔离。"""
+    from app.models import FinancialLedger, Order, Payment, PaymentRefund, Store
+    from app.services.revenue_stats import gross_revenue_since, payment_channel_stats, refunded_since
+
+    day = datetime(2026, 8, 1, tzinfo=_TZ)
+    next_day = datetime(2026, 8, 2, tzinfo=_TZ)
+    delayed_ledger_at = datetime(2026, 8, 3, tzinfo=_TZ)
+
+    store_a = Store(store_no="REV-A", name="营收测试A")
+    store_b = Store(store_no="REV-B", name="营收测试B")
+    db_session.add_all([store_a, store_b])
+    await db_session.flush()
+
+    order_ledger = Order(order_no="REV-ORDER-LEDGER", store_id=store_a.id)
+    order_legacy = Order(order_no="REV-ORDER-LEGACY", store_id=store_a.id)
+    order_other_store = Order(order_no="REV-ORDER-OTHER", store_id=store_b.id)
+    db_session.add_all([order_ledger, order_legacy, order_other_store])
+    await db_session.flush()
+
+    payment_ledger = Payment(
+        payment_no="REV-PAY-LEDGER", order_id=order_ledger.id,
+        provider="WECHAT", channel="WECHAT", amount=Decimal("100.00"),
+        status="PAID", paid_at=day,
+    )
+    payment_legacy = Payment(
+        payment_no="REV-PAY-LEGACY", order_id=order_legacy.id,
+        provider="ALIPAY", channel="ALIPAY", amount=Decimal("40.00"),
+        status="PAID", paid_at=day,
+    )
+    payment_other = Payment(
+        payment_no="REV-PAY-OTHER", order_id=order_other_store.id,
+        provider="WECHAT", channel="WECHAT", amount=Decimal("500.00"),
+        status="PAID", paid_at=day,
+    )
+    db_session.add_all([payment_ledger, payment_legacy, payment_other])
+    await db_session.flush()
+
+    refund_ledger = PaymentRefund(
+        refund_no="REV-REFUND-LEDGER", payment_id=payment_ledger.id,
+        order_id=order_ledger.id, amount=Decimal("10.00"),
+        status="SUCCESS", succeeded_at=day,
+    )
+    refund_legacy = PaymentRefund(
+        refund_no="REV-REFUND-LEGACY", payment_id=payment_legacy.id,
+        order_id=order_legacy.id, amount=Decimal("5.00"),
+        status="SUCCESS", succeeded_at=day,
+    )
+    db_session.add_all([refund_ledger, refund_legacy])
+    await db_session.flush()
+
+    db_session.add_all([
+        FinancialLedger(
+            store_id=store_a.id, entry_type="SALE", channel="WECHAT",
+            provider="WECHAT", amount=Decimal("100.00"),
+            order_id=order_ledger.id, payment_id=payment_ledger.id,
+            created_at=delayed_ledger_at,
+        ),
+        FinancialLedger(
+            store_id=store_a.id, entry_type="REFUND", channel="WECHAT",
+            provider="WECHAT", amount=Decimal("10.00"),
+            order_id=order_ledger.id, payment_id=payment_ledger.id,
+            refund_id=refund_ledger.id, created_at=delayed_ledger_at,
+        ),
+    ])
+    await db_session.flush()
+
+    assert await gross_revenue_since(
+        db_session, since=day, until=next_day, store_id=store_a.id
+    ) == Decimal("140.00")
+    assert await refunded_since(
+        db_session, since=day, until=next_day, store_id=store_a.id
+    ) == Decimal("15.00")
+
+    channel_rows = await payment_channel_stats(
+        db_session, since=day, until=next_day, store_id=store_a.id
+    )
+    by_provider = {item["provider"]: item for item in channel_rows}
+    assert by_provider["WECHAT"]["count"] == 1
+    assert by_provider["WECHAT"]["gross_amount"] == "100.00"
+    assert by_provider["WECHAT"]["refunded_amount"] == "10.00"
+    assert by_provider["ALIPAY"]["count"] == 1
+    assert by_provider["ALIPAY"]["gross_amount"] == "40.00"
+    assert by_provider["ALIPAY"]["refunded_amount"] == "5.00"
