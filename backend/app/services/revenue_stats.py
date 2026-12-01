@@ -47,53 +47,13 @@ def _order_created_filter(q, since: datetime, until: datetime | None = None):
 
 
 async def net_revenue_since(
-    db: AsyncSession,
-    *,
-    since: datetime,
-    store_id: int | None = None,
-    channels: list[str] | None = None,
-    prefer_ledger: bool = True,
+    db: AsyncSession, *, since: datetime, store_id: int | None = None,
+    channels: list[str] | None = None, prefer_ledger: bool = True,
 ) -> Decimal:
-    """
-    净营收 = 期间内支付成功金额 − 期间内退款成功金额。
-    - 支付侧：Payment.status 曾为已支付（PAID/PARTIAL_REFUND/REFUNDED）且 paid_at >= since
-    - 退款侧：PaymentRefund.status=SUCCESS 且 succeeded_at（或 created_at）>= since
-    这样「昨日支付、今日退款」会正确冲减今日营收。
-
-    若 prefer_ledger 且 financial_ledger 在窗口内有分录，则改从账本汇总
-    （SALE − REFUND），与统一入账路径一致；允许负净收入。
-    """
-    if prefer_ledger and await _ledger_has_entries_since(db, since=since, store_id=store_id):
-        return await net_revenue_from_ledger_since(
-            db, since=since, until=None, store_id=store_id, channels=channels
-        )
-
-    pay_q = select(func.coalesce(func.sum(Payment.amount), 0)).where(
-        Payment.status.in_(_PAID_PAYMENT),
-        Payment.paid_at >= since,
-    )
-    if store_id is not None or channels:
-        pay_q = pay_q.join(Order, Order.id == Payment.order_id)
-        if store_id is not None:
-            pay_q = pay_q.where(Order.store_id == store_id)
-        if channels:
-            pay_q = pay_q.where(Order.channel.in_(channels))
-
-    refund_q = select(func.coalesce(func.sum(PaymentRefund.amount), 0)).where(
-        PaymentRefund.status == "SUCCESS",
-        func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at) >= since,
-    )
-    if store_id is not None or channels:
-        refund_q = refund_q.join(Order, Order.id == PaymentRefund.order_id)
-        if store_id is not None:
-            refund_q = refund_q.where(Order.store_id == store_id)
-        if channels:
-            refund_q = refund_q.where(Order.channel.in_(channels))
-
-    gross = Decimal(str(await db.scalar(pay_q) or 0))
-    refunded = Decimal(str(await db.scalar(refund_q) or 0))
-    net = money(gross - refunded)
-    return net
+    """净营收按业务主键逐笔合并账本与旧支付记录。"""
+    gross = await gross_revenue_since(db, since=since, store_id=store_id, channels=channels)
+    refunded = await refunded_since(db, since=since, store_id=store_id, channels=channels)
+    return money(gross - refunded)
 
 
 async def _ledger_has_entries_since(
@@ -248,51 +208,64 @@ async def new_store_customers_since(
 
 
 async def gross_revenue_since(
-    db: AsyncSession,
-    *,
-    since: datetime,
-    until: datetime | None = None,
-    store_id: int | None = None,
-    channels: list[str] | None = None,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+    store_id: int | None = None, channels: list[str] | None = None,
 ) -> Decimal:
-    pay_q = select(func.coalesce(func.sum(Payment.amount), 0)).where(
-        Payment.status.in_(_PAID_PAYMENT),
-        Payment.paid_at >= since,
+    """SALE：汇总账本，并仅补入尚无对应 payment_id 分录的旧支付。"""
+    from app.models import FinancialLedger
+    ledger_q = select(func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
+        FinancialLedger.entry_type == "SALE", FinancialLedger.created_at >= since
+    )
+    legacy_q = select(func.coalesce(func.sum(Payment.amount), 0)).where(
+        Payment.status.in_(_PAID_PAYMENT), Payment.paid_at >= since,
+        ~select(FinancialLedger.id).where(
+            FinancialLedger.entry_type == "SALE", FinancialLedger.payment_id == Payment.id
+        ).exists(),
     )
     if until is not None:
-        pay_q = pay_q.where(Payment.paid_at < until)
-    if store_id is not None or channels:
-        pay_q = pay_q.join(Order, Order.id == Payment.order_id)
-        if store_id is not None:
-            pay_q = pay_q.where(Order.store_id == store_id)
-        if channels:
-            pay_q = pay_q.where(Order.channel.in_(channels))
-    return money(Decimal(str(await db.scalar(pay_q) or 0)))
+        ledger_q = ledger_q.where(FinancialLedger.created_at < until)
+        legacy_q = legacy_q.where(Payment.paid_at < until)
+    if store_id is not None:
+        ledger_q = ledger_q.where(FinancialLedger.store_id == store_id)
+        legacy_q = legacy_q.join(Order, Order.id == Payment.order_id).where(Order.store_id == store_id)
+    if channels:
+        ledger_q = ledger_q.where(FinancialLedger.channel.in_(channels))
+        if store_id is None:
+            legacy_q = legacy_q.join(Order, Order.id == Payment.order_id)
+        legacy_q = legacy_q.where(Order.channel.in_(channels))
+    total = Decimal(str(await db.scalar(ledger_q) or 0)) + Decimal(str(await db.scalar(legacy_q) or 0))
+    return money(total)
 
 
 async def refunded_since(
-    db: AsyncSession,
-    *,
-    since: datetime,
-    until: datetime | None = None,
-    store_id: int | None = None,
-    channels: list[str] | None = None,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+    store_id: int | None = None, channels: list[str] | None = None,
 ) -> Decimal:
-    refund_q = select(func.coalesce(func.sum(PaymentRefund.amount), 0)).where(
-        PaymentRefund.status == "SUCCESS",
-        func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at) >= since,
+    """REFUND：按 refund_id 去重合并账本和旧退款，支持同一支付多笔部分退款。"""
+    from app.models import FinancialLedger
+    refund_at = func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at)
+    ledger_q = select(func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
+        FinancialLedger.entry_type == "REFUND", FinancialLedger.created_at >= since
+    )
+    legacy_q = select(func.coalesce(func.sum(PaymentRefund.amount), 0)).where(
+        PaymentRefund.status == "SUCCESS", refund_at >= since,
+        ~select(FinancialLedger.id).where(
+            FinancialLedger.entry_type == "REFUND", FinancialLedger.refund_id == PaymentRefund.id
+        ).exists(),
     )
     if until is not None:
-        refund_q = refund_q.where(
-            func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at) < until
-        )
-    if store_id is not None or channels:
-        refund_q = refund_q.join(Order, Order.id == PaymentRefund.order_id)
-        if store_id is not None:
-            refund_q = refund_q.where(Order.store_id == store_id)
-        if channels:
-            refund_q = refund_q.where(Order.channel.in_(channels))
-    return money(Decimal(str(await db.scalar(refund_q) or 0)))
+        ledger_q = ledger_q.where(FinancialLedger.created_at < until)
+        legacy_q = legacy_q.where(refund_at < until)
+    if store_id is not None:
+        ledger_q = ledger_q.where(FinancialLedger.store_id == store_id)
+        legacy_q = legacy_q.join(Order, Order.id == PaymentRefund.order_id).where(Order.store_id == store_id)
+    if channels:
+        ledger_q = ledger_q.where(FinancialLedger.channel.in_(channels))
+        if store_id is None:
+            legacy_q = legacy_q.join(Order, Order.id == PaymentRefund.order_id)
+        legacy_q = legacy_q.where(Order.channel.in_(channels))
+    total = Decimal(str(await db.scalar(ledger_q) or 0)) + Decimal(str(await db.scalar(legacy_q) or 0))
+    return money(total)
 
 
 async def order_amount_stats_since(
@@ -452,15 +425,9 @@ async def build_period_stats(
     placed = await placed_order_count_since(db, since=since, until=until, store_id=store_id)
     paid_count = await paid_order_count_since(db, since=since, until=until, store_id=store_id)
 
-    use_ledger = await _ledger_has_entries_since(db, since=since, until=until, store_id=store_id)
-    if use_ledger:
-        gross = await ledger_gross_since(db, since=since, until=until, store_id=store_id)
-        refunded = await ledger_refunded_since(db, since=since, until=until, store_id=store_id)
-        net = money(gross - refunded)
-    else:
-        gross = await gross_revenue_since(db, since=since, until=until, store_id=store_id)
-        refunded = await refunded_since(db, since=since, until=until, store_id=store_id)
-        net = money(gross - refunded)
+    gross = await gross_revenue_since(db, since=since, until=until, store_id=store_id)
+    refunded = await refunded_since(db, since=since, until=until, store_id=store_id)
+    net = money(gross - refunded)
     amounts = await order_amount_stats_since(db, since=since, until=until, store_id=store_id)
     avg_order = str(money(net / paid_count)) if paid_count else "0.00"
 
@@ -484,7 +451,7 @@ async def build_period_stats(
         "gross_revenue": str(gross),
         "net_revenue": str(net),
         "refunded_amount": str(refunded),
-        "revenue_source": "financial_ledger" if use_ledger else "payments",
+        "revenue_source": "financial_ledger+payments",
         "avg_order_amount": avg_order,
         "amounts": _money_dict(amounts),
         "new_registered_members": new_members,
@@ -510,30 +477,13 @@ async def store_period_breakdown(
     order_q = select(Order.store_id, func.count()).group_by(Order.store_id)
     order_rows = dict((await db.execute(_order_created_filter(order_q, since, until))).all())
 
-    gross_q = (
-        select(Order.store_id, func.coalesce(func.sum(Payment.amount), 0))
-        .join(Order, Order.id == Payment.order_id)
-        .where(Payment.status.in_(_PAID_PAYMENT), Payment.paid_at >= since)
-        .group_by(Order.store_id)
-    )
-    if until is not None:
-        gross_q = gross_q.where(Payment.paid_at < until)
-    gross_rows = dict((await db.execute(gross_q)).all())
+    gross_rows: dict[int, Decimal] = {}
+    refund_rows: dict[int, Decimal] = {}
+    for store in stores:
+        sid = int(store.id)
+        gross_rows[sid] = await gross_revenue_since(db, since=since, until=until, store_id=sid)
+        refund_rows[sid] = await refunded_since(db, since=since, until=until, store_id=sid)
 
-    refund_q = (
-        select(Order.store_id, func.coalesce(func.sum(PaymentRefund.amount), 0))
-        .join(Order, Order.id == PaymentRefund.order_id)
-        .where(
-            PaymentRefund.status == "SUCCESS",
-            func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at) >= since,
-        )
-        .group_by(Order.store_id)
-    )
-    if until is not None:
-        refund_q = refund_q.where(
-            func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at) < until
-        )
-    refund_rows = dict((await db.execute(refund_q)).all())
 
     paid_q = (
         select(Order.store_id, func.count())
@@ -671,65 +621,59 @@ _PAYMENT_CHANNELS = (
 
 
 async def payment_channel_stats(
-    db: AsyncSession,
-    *,
-    since: datetime,
-    until: datetime | None = None,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
     store_id: int | None = None,
 ) -> list[dict]:
-    pay_q = (
-        select(
-            Payment.provider,
-            func.count().label("cnt"),
-            func.coalesce(func.sum(Payment.amount), 0).label("gross"),
-        )
-        .where(Payment.status.in_(_PAID_PAYMENT), Payment.paid_at >= since)
-        .group_by(Payment.provider)
-    )
+    """按 payment_id/refund_id 合并渠道统计，账本未覆盖的旧记录逐笔补齐。"""
+    from app.models import FinancialLedger
+    sale_l = select(FinancialLedger.provider, func.count(), func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
+        FinancialLedger.entry_type == "SALE", FinancialLedger.created_at >= since
+    ).group_by(FinancialLedger.provider)
+    sale_p = select(Payment.provider, func.count(), func.coalesce(func.sum(Payment.amount), 0)).where(
+        Payment.status.in_(_PAID_PAYMENT), Payment.paid_at >= since,
+        ~select(FinancialLedger.id).where(FinancialLedger.entry_type == "SALE", FinancialLedger.payment_id == Payment.id).exists()
+    ).group_by(Payment.provider)
+    refund_l = select(FinancialLedger.provider, func.coalesce(func.sum(FinancialLedger.amount), 0)).where(
+        FinancialLedger.entry_type == "REFUND", FinancialLedger.created_at >= since
+    ).group_by(FinancialLedger.provider)
+    refund_at = func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at)
+    refund_p = select(Payment.provider, func.coalesce(func.sum(PaymentRefund.amount), 0)).join(
+        Payment, Payment.id == PaymentRefund.payment_id
+    ).where(
+        PaymentRefund.status == "SUCCESS", refund_at >= since,
+        ~select(FinancialLedger.id).where(FinancialLedger.entry_type == "REFUND", FinancialLedger.refund_id == PaymentRefund.id).exists()
+    ).group_by(Payment.provider)
     if until is not None:
-        pay_q = pay_q.where(Payment.paid_at < until)
+        sale_l = sale_l.where(FinancialLedger.created_at < until)
+        sale_p = sale_p.where(Payment.paid_at < until)
+        refund_l = refund_l.where(FinancialLedger.created_at < until)
+        refund_p = refund_p.where(refund_at < until)
     if store_id is not None:
-        pay_q = pay_q.join(Order, Order.id == Payment.order_id).where(Order.store_id == store_id)
-    pay_rows = {str(p): (int(c), Decimal(str(g))) for p, c, g in (await db.execute(pay_q)).all()}
-
-    refund_q = (
-        select(
-            Payment.provider,
-            func.coalesce(func.sum(PaymentRefund.amount), 0).label("refunded"),
-        )
-        .join(Payment, Payment.id == PaymentRefund.payment_id)
-        .where(
-            PaymentRefund.status == "SUCCESS",
-            func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at) >= since,
-        )
-        .group_by(Payment.provider)
-    )
-    if until is not None:
-        refund_q = refund_q.where(
-            func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at) < until
-        )
-    if store_id is not None:
-        refund_q = refund_q.join(Order, Order.id == PaymentRefund.order_id).where(
-            Order.store_id == store_id
-        )
-    refund_rows = {str(p): Decimal(str(a)) for p, a in (await db.execute(refund_q)).all()}
-
-    items: list[dict] = []
-    for code, label in _PAYMENT_CHANNELS:
-        cnt, gross = pay_rows.get(code, (0, Decimal("0")))
-        refunded = refund_rows.get(code, Decimal("0"))
-        net = money(gross - refunded)
-        items.append(
-            {
-                "provider": code,
-                "label": label,
-                "count": cnt,
-                "gross_amount": str(money(gross)),
-                "refunded_amount": str(money(refunded)),
-                "net_amount": str(net),
-            }
-        )
-    return items
+        sale_l = sale_l.where(FinancialLedger.store_id == store_id)
+        refund_l = refund_l.where(FinancialLedger.store_id == store_id)
+        sale_p = sale_p.join(Order, Order.id == Payment.order_id).where(Order.store_id == store_id)
+        refund_p = refund_p.join(Order, Order.id == PaymentRefund.order_id).where(Order.store_id == store_id)
+    payments: dict[str, tuple[int, Decimal]] = {}
+    refunds: dict[str, Decimal] = {}
+    for q in (sale_l, sale_p):
+        for provider, count, amount in (await db.execute(q)).all():
+            key = str(provider or "UNKNOWN")
+            n, v = payments.get(key, (0, Decimal("0")))
+            payments[key] = (n + int(count), v + Decimal(str(amount)))
+    for q in (refund_l, refund_p):
+        for provider, amount in (await db.execute(q)).all():
+            key = str(provider or "UNKNOWN")
+            refunds[key] = refunds.get(key, Decimal("0")) + Decimal(str(amount))
+    labels = dict(_PAYMENT_CHANNELS)
+    codes = list(dict.fromkeys([c for c, _ in _PAYMENT_CHANNELS] + sorted(set(payments) | set(refunds))))
+    return [{
+        "provider": code, "label": labels.get(code, code.replace("_", " ").title()),
+        "count": payments.get(code, (0, Decimal("0")))[0],
+        "gross_amount": str(money(payments.get(code, (0, Decimal("0")))[1])),
+        "refunded_amount": str(money(refunds.get(code, Decimal("0")))),
+        "net_amount": str(money(payments.get(code, (0, Decimal("0")))[1] - refunds.get(code, Decimal("0")))),
+        "revenue_source": "financial_ledger+payments",
+    } for code in codes]
 
 
 async def delivery_kpi(
