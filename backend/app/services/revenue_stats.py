@@ -242,7 +242,8 @@ async def gross_revenue_since(
     return money(total)
 
 
-async def refunded_since(\n    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+async def refunded_since(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
     store_id: int | None = None, channels: list[str] | None = None,
 ) -> Decimal:
     """REFUND：按 refund_id 去重合并账本和旧退款，支持同一支付多笔部分退款。"""
