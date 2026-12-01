@@ -68,8 +68,8 @@ propcache==0.5.4
 protobuf==7.36.2
 pwdlib[argon2,bcrypt]==0.3.1
 pycparser==3.12
-pydantic==2.14.3
-pydantic-core==2.50.4
+pydantic==2.14.4
+pydantic-core==2.50.5
 pydantic-settings==2.16.2
 PyJWT[crypto]==2.15.1
 pymysql==1.2.4
