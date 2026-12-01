@@ -216,6 +216,6 @@ async def test_refunded_merges_ledger_and_uncovered_refunds_by_refund_id():
     assert result == Decimal("20.00")
     ledger_sql, legacy_sql = [str(call.args[0]) for call in db.scalar.await_args_list]
     assert "financial_ledger.store_id" in ledger_sql
-    assert "coalesce(payment_refunds.succeeded_at, financial_ledger.created_at)" in ledger_sql
+    assert "coalesce(payment_refunds.succeeded_at, payment_refunds.created_at, financial_ledger.created_at)" in ledger_sql
     assert "NOT (EXISTS" in legacy_sql
     assert "financial_ledger.refund_id = payment_refunds.id" in legacy_sql

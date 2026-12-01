@@ -250,7 +250,7 @@ async def refunded_since(
     from app.models import FinancialLedger
     refund_at = func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at)
     # 对应退款存在时，按退款成功时间归属统计期间；无 refund_id 的平台退款沿用入账时间。
-    refund_ledger_at = func.coalesce(PaymentRefund.succeeded_at, FinancialLedger.created_at)
+    refund_ledger_at = func.coalesce(PaymentRefund.succeeded_at, PaymentRefund.created_at, FinancialLedger.created_at)
     ledger_q = (
         select(func.coalesce(func.sum(FinancialLedger.amount), 0))
         .select_from(FinancialLedger)
