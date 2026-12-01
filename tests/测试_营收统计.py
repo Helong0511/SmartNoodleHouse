@@ -183,3 +183,35 @@ async def test_delivery_kpi_status_counts_live_snapshot_without_until():
         stmts = [call.args[0] for call in db.scalar.call_args_list if call.args]
         status_stmt = str(stmts[1])
         assert "created_at" not in status_stmt
+
+
+@pytest.mark.asyncio
+async def test_gross_revenue_merges_ledger_and_uncovered_payments():
+    from app.services.revenue_stats import gross_revenue_since
+
+    db = MagicMock()
+    db.scalar = AsyncMock(side_effect=[Decimal("100.00"), Decimal("40.00")])
+    result = await gross_revenue_since(
+        db, since=datetime(2026, 8, 1, tzinfo=_TZ), store_id=7
+    )
+    assert result == Decimal("140.00")
+    ledger_sql, legacy_sql = [str(call.args[0]) for call in db.scalar.await_args_list]
+    assert "financial_ledger.store_id" in ledger_sql
+    assert "NOT (EXISTS" in legacy_sql
+    assert "financial_ledger.payment_id = payments.id" in legacy_sql
+
+
+@pytest.mark.asyncio
+async def test_refunded_merges_ledger_and_uncovered_refunds_by_refund_id():
+    from app.services.revenue_stats import refunded_since
+
+    db = MagicMock()
+    db.scalar = AsyncMock(side_effect=[Decimal("15.00"), Decimal("5.00")])
+    result = await refunded_since(
+        db, since=datetime(2026, 8, 1, tzinfo=_TZ), store_id=7
+    )
+    assert result == Decimal("20.00")
+    ledger_sql, legacy_sql = [str(call.args[0]) for call in db.scalar.await_args_list]
+    assert "financial_ledger.store_id" in ledger_sql
+    assert "NOT (EXISTS" in legacy_sql
+    assert "financial_ledger.refund_id = payment_refunds.id" in legacy_sql
