@@ -487,7 +487,8 @@ async def store_period_breakdown(
     order_q = select(Order.store_id, func.count()).group_by(Order.store_id)
     order_rows = dict((await db.execute(_order_created_filter(order_q, since, until))).all())
 
-    gross_rows: dict[int, Decimal] = {}    refund_rows: dict[int, Decimal] = {}
+    gross_rows: dict[int, Decimal] = {}
+    refund_rows: dict[int, Decimal] = {}
     for store in stores:
         sid = int(store.id)
         gross_rows[sid] = await gross_revenue_since(db, since=since, until=until, store_id=sid)
@@ -759,3 +760,27 @@ async def delivery_kpi(
             DeliveryOrder.delivery_status.notin_(["PENDING", "ACCEPTED", "READY", "DONE", "CANCELLED"])
         ),
         "urging": await _status_count(
+            (DeliveryOrder.urge_count > 0)
+            & (DeliveryOrder.delivery_status.notin_(["DONE", "CANCELLED"]))
+        ),
+        "refund_pending": int(await db.scalar(del_refund_q) or 0),
+        "meituan_orders": await _period_count(DeliveryOrder.platform == "MEITUAN"),
+        "eleme_orders": await _period_count(DeliveryOrder.platform == "ELEME"),
+    }
+
+
+async def visitor_count_since(
+    db: AsyncSession,
+    *,
+    since: datetime,
+    store_id: int | None = None,
+) -> int:
+    from app.models import Camera, VisitorEvent
+
+    q = select(func.count()).select_from(VisitorEvent).where(VisitorEvent.event_time >= since)
+    if store_id:
+        cam_ids = list(
+            (await db.execute(select(Camera.id).where(Camera.store_id == store_id))).scalars().all()
+        )
+        q = q.where(VisitorEvent.camera_id.in_(cam_ids or [-1]))
+    return int(await db.scalar(q) or 0)
