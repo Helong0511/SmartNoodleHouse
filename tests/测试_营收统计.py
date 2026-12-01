@@ -219,3 +219,27 @@ async def test_refunded_merges_ledger_and_uncovered_refunds_by_refund_id():
     assert "coalesce(payment_refunds.succeeded_at, payment_refunds.created_at, financial_ledger.created_at)" in ledger_sql
     assert "NOT (EXISTS" in legacy_sql
     assert "financial_ledger.refund_id = payment_refunds.id" in legacy_sql
+
+@pytest.mark.asyncio
+async def test_payment_channel_ledger_windows_use_business_event_timestamps():
+    from app.services.revenue_stats import payment_channel_stats
+
+    db = MagicMock()
+    result = MagicMock()
+    result.all.return_value = []
+    db.execute = AsyncMock(return_value=result)
+    since = datetime(2026, 8, 1, tzinfo=_TZ)
+    until = datetime(2026, 8, 2, tzinfo=_TZ)
+
+    await payment_channel_stats(db, since=since, until=until, store_id=7)
+
+    sale_ledger_sql, sale_legacy_sql, refund_ledger_sql, refund_legacy_sql = [
+        str(call.args[0]) for call in db.execute.await_args_list
+    ]
+    assert "coalesce(payments.paid_at, financial_ledger.created_at)" in sale_ledger_sql
+    assert "payments.paid_at <" in sale_ledger_sql
+    assert "coalesce(payment_refunds.succeeded_at, payment_refunds.created_at, financial_ledger.created_at)" in refund_ledger_sql
+    assert "payment_refunds.succeeded_at" in refund_ledger_sql
+    assert "NOT (EXISTS" in sale_legacy_sql
+    assert "NOT (EXISTS" in refund_legacy_sql
+
