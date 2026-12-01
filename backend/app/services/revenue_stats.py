@@ -758,10 +758,3 @@ async def delivery_kpi(
             DeliveryOrder.delivery_status.notin_(["PENDING", "ACCEPTED", "READY", "DONE", "CANCELLED"])
         ),
         "urging": await _status_count(
-            (DeliveryOrder.urge_count > 0)
-            & (DeliveryOrder.delivery_status.notin_(["DONE", "CANCELLED"]))
-        ),
-        "refund_pending": int(await db.scalar(del_refund_q) or 0),
-        "meituan_orders": await _period_count(DeliveryOrder.platform == "MEITUAN"),
-        "eleme_orders": await _period_count(DeliveryOrder.platform == "ELEME"),
-    }
