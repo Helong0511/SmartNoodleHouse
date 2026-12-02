@@ -1,0 +1,62 @@
+name: Vue Router 4 lockfile candidate
+on:
+  pull_request:
+    paths:
+      - "frontend/package.json"
+      - ".github/workflows/vue-router4-lockfile-candidate.yml"
+permissions:
+  contents: read
+concurrency:
+  group: vue-router4-lockfile-candidate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  generate-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+      - name: Pin npm
+        run: |
+          npm install --global npm@11.19.1
+          test "$(npm --version)" = "11.19.1"
+      - name: Generate candidate lockfile
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci
+      - name: Verify production dependency graph
+        run: |
+          npm ls vue-router picomatch --omit=dev --all
+          npm audit --omit=dev --audit-level=high
+      - name: Unit tests and production build
+        run: |
+          npm test
+          npm run build
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright against production preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run preview -- --host 127.0.0.1 --port 4173 > /tmp/vue-router4-preview.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ >/dev/null
+          npx playwright test
+      - name: Upload candidate lockfile for promotion into reviewed source
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: vue-router4-candidate-lockfile
+          path: frontend/package-lock.json
+          if-no-files-found: error
+          retention-days: 3
