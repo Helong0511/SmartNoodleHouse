@@ -92,50 +92,41 @@ async def test_request_database_dependency_rolls_back_endpoint_failure(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_store_merge_rejects_headquarters_or_unscoped_balance_ledger():
-    """门店操作员不得迁移总部/未知归属流水及其全局余额快照。"""
-    from sqlalchemy.dialects import mysql
+async def test_store_merge_rejects_unscoped_balance_ledger():
+    """总部/未知归属流水必须在门店合并前阻断。"""
+    from sqlalchemy import select
+    from app.core.exceptions import AppException
     from app.models import BalanceLedger
     from app.services.customer_merge_service import CustomerMergeService
-    from app.core.exceptions import AppException
-
-    statement = (
-        __import__("sqlalchemy").select(BalanceLedger.id)
-        .where(
-            BalanceLedger.customer_id == 101,
-            __import__("sqlalchemy").or_(
-                BalanceLedger.store_id.is_(None),
-                BalanceLedger.store_id != 7,
-            ),
-        )
-        .limit(1)
-    )
-    compiled = str(statement.compile(dialect=mysql.dialect()))
-    assert "IS NULL" in compiled
-    assert "store_id !=" in compiled
-
-
-@pytest.mark.asyncio
-async def test_store_merge_ledger_scope_query_rejects_unscoped_rows(monkeypatch):
-    """命中 NULL/异店流水时，服务层应在任何数据迁移前拒绝门店合并。"""
-    from sqlalchemy import or_, select
-    from app.models import BalanceLedger
 
     class Result:
         def scalar_one_or_none(self):
             return 9001
 
     db = SimpleNamespace(execute=AsyncMock(return_value=Result()))
-    sid = 7
-    source_id = 101
-    result = await db.execute(
-        select(BalanceLedger.id).where(
-            BalanceLedger.customer_id == source_id,
-            or_(
-                BalanceLedger.store_id.is_(None),
-                BalanceLedger.store_id != sid,
-            ),
-        ).limit(1)
+
+    with pytest.raises(AppException, match="总部或归属不明"):
+        await CustomerMergeService._assert_store_wallet_ledger_scope(
+            db, source_customer_id=101, store_id=7
+        )
+
+    statement = db.execute.await_args.args[0]
+    compiled = str(statement.compile())
+    assert "balance_ledger.store_id IS NULL" in compiled
+    assert "balance_ledger.store_id !=" in compiled
+
+
+@pytest.mark.asyncio
+async def test_store_merge_allows_only_same_store_wallet_ledgers():
+    """无异店/NULL流水时不阻断本店合并。"""
+    from app.services.customer_merge_service import CustomerMergeService
+
+    class Result:
+        def scalar_one_or_none(self):
+            return None
+
+    db = SimpleNamespace(execute=AsyncMock(return_value=Result()))
+    await CustomerMergeService._assert_store_wallet_ledger_scope(
+        db, source_customer_id=101, store_id=7
     )
-    assert result.scalar_one_or_none() == 9001
     db.execute.assert_awaited_once()
