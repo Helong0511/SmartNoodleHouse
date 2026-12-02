@@ -256,9 +256,11 @@ async def test_merge_revokes_and_erases_source_face_without_transferring_consent
     await db_session.flush()
 
     stats = {"faces_revoked": 0}
-    await CustomerMergeService._merge_faces(
-        db_session, source.id, target.id, stats
-    )
+    with patch("app.services.face_service.face_embedding_cache.invalidate") as invalidate:
+        await CustomerMergeService._merge_faces(
+            db_session, source.id, target.id, stats
+        )
+        invalidate.assert_called_once()
     await db_session.refresh(face)
 
     assert face.customer_id == source.id

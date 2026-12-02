@@ -11,7 +11,7 @@ Merge policy
    行；否则改 customer_id 到目标。
 5. 偏好 UNIQUE(customer, category, option_code)：冲突保留更高 preference_score
    （同分保留目标，累加 order_count）。
-6. FaceProfile：全部挂到目标后，仅保留最新一份 AUTHORIZED，其余 REVOKED。
+6. FaceProfile：不跨主体转移；源账户授权撤销并清空 embedding，随后使本进程热缓存失效。
 7. Order / Payment 的 customer_id 改挂目标；PaymentRefund 无 customer_id 列故跳过。
 8. WelcomeLog / PointLedger 改挂目标；last_order_at 取两者较新。
 9. 储值：本金/赠送金并入目标，写 MERGE 流水；balance_ledger / recharge_orders 改挂目标。
@@ -406,6 +406,11 @@ class CustomerMergeService:
             # durable erasure marker and are excluded by the recognition query.
             face.feature_data = b""
         await db.flush()
+        # 让当前进程下一次读取强制全量刷新；多 worker 仍依赖数据库撤销状态，
+        # 识别查询只读取 AUTHORIZED 且 feature_data 非空的记录。
+        from app.services.face_service import face_embedding_cache
+
+        face_embedding_cache.invalidate()
 
     @classmethod
     async def _reassign_simple(
