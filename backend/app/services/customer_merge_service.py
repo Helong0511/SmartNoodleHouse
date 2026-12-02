@@ -380,39 +380,31 @@ class CustomerMergeService:
     async def _merge_faces(
         cls, db: AsyncSession, source_id: int, target_id: int, stats: dict
     ) -> None:
-        await db.execute(
-            update(FaceProfile)
-            .where(FaceProfile.customer_id == source_id)
-            .values(customer_id=target_id)
-        )
-        await db.flush()
-        faces = list(
+        """账号合并不构成目标主体对源账户人脸信息的新单独同意。
+
+        因此不把 FaceProfile.customer_id 改挂到目标账户；源档案撤销并清空
+        embedding，仅保留无生物特征的撤销记录，避免后续识别把源人脸当作目标。
+        """
+        from app.core.response import now_local
+
+        rows = list(
             (
                 await db.execute(
                     select(FaceProfile)
-                    .where(
-                        FaceProfile.customer_id == target_id,
-                        FaceProfile.consent_status == "AUTHORIZED",
-                    )
-                    .order_by(
-                        FaceProfile.consent_at.desc(),
-                        FaceProfile.id.desc(),
-                    )
+                    .where(FaceProfile.customer_id == source_id)
+                    .with_for_update()
                 )
             ).scalars().all()
         )
-        if len(faces) <= 1:
-            return
-        keep = faces[0]
-        from app.core.response import now_local
-
         now = now_local()
-        for f in faces[1:]:
-            if f.id == keep.id:
-                continue
-            f.consent_status = "REVOKED"
-            f.revoked_at = now
-            stats["faces_revoked"] += 1
+        for face in rows:
+            if str(face.consent_status or "").upper() == "AUTHORIZED":
+                stats["faces_revoked"] += 1
+            face.consent_status = "REVOKED"
+            face.revoked_at = face.revoked_at or now
+            # feature_data is NOT NULL in the current schema; empty bytes are the
+            # durable erasure marker and are excluded by the recognition query.
+            face.feature_data = b""
         await db.flush()
 
     @classmethod
