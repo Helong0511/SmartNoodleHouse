@@ -13,6 +13,7 @@ from app.models import (
     CustomerAlipayAccount,
     CustomerCoupon,
     CustomerWechatAccount,
+    FaceProfile,
     MemberLevel,
     PointLedger,
 )
@@ -216,3 +217,35 @@ async def test_merge_moves_all_coupons_including_same_template(db_session):
         ).scalar_one()
         assert row.customer_id == target.id
         assert row.status == "AVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_merge_revokes_and_erases_source_face_without_transferring_consent(db_session):
+    """账号合并不得把源顾客的人脸授权/embedding 转移给目标顾客。"""
+    target = Customer(id=991, customer_no="CU_FACE_TARGET", status=1, points=0)
+    source = Customer(id=992, customer_no="CU_FACE_SOURCE", status=1, points=0)
+    db_session.add_all([target, source])
+    await db_session.flush()
+
+    face = FaceProfile(
+        id=993,
+        customer_id=source.id,
+        feature_data=b"encrypted-face-embedding",
+        feature_version="v1",
+        consent_status="AUTHORIZED",
+        consent_at=datetime.now(_TZ),
+    )
+    db_session.add(face)
+    await db_session.flush()
+
+    stats = {"faces_revoked": 0}
+    await CustomerMergeService._merge_faces(
+        db_session, source.id, target.id, stats
+    )
+    await db_session.refresh(face)
+
+    assert face.customer_id == source.id
+    assert face.consent_status == "REVOKED"
+    assert face.revoked_at is not None
+    assert face.feature_data == b""
+    assert stats["faces_revoked"] == 1
