@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models import (
+    BalanceLedger,
     CouponTemplate,
     Customer,
     CustomerAlipayAccount,
@@ -58,6 +59,8 @@ async def test_merge_moves_accounts_and_points(db_session):
         status=1,
         phone="13800009002",
         points=80,
+        balance_principal=Decimal("10.00"),
+        balance_gift=Decimal("5.00"),
         member_level_id=1,
     )
     db_session.add_all([target, source])
@@ -110,6 +113,20 @@ async def test_merge_moves_accounts_and_points(db_session):
     ).scalars().all()
     assert len(merge_rows) == 1
     assert int(merge_rows[0].delta) == 80
+    assert merge_rows[0].origin_customer_id == source.id
+
+    wallet_merge_rows = (
+        await db_session.execute(
+            select(BalanceLedger).where(
+                BalanceLedger.customer_id == target.id,
+                BalanceLedger.entry_type == "MERGE",
+            )
+        )
+    ).scalars().all()
+    assert len(wallet_merge_rows) == 1
+    assert wallet_merge_rows[0].origin_customer_id == source.id
+    assert wallet_merge_rows[0].delta_principal == Decimal("10.00")
+    assert wallet_merge_rows[0].delta_gift == Decimal("5.00")
 
     await db_session.refresh(target)
     await db_session.refresh(source)
