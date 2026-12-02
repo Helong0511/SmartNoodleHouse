@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -205,7 +205,7 @@ class CustomerMergeService:
         await cls._reassign_simple(
             db, WelcomeLog, source.id, target.id, "welcome_logs", stats
         )
-        await cls._reassign_simple(
+        await cls._reassign_ledger(
             db, PointLedger, source.id, target.id, "point_ledgers", stats
         )
         await cls._merge_wallet(db, source, target, stats)
@@ -460,6 +460,30 @@ class CustomerMergeService:
         await db.flush()
 
     @classmethod
+    async def _reassign_ledger(
+        cls,
+        db: AsyncSession,
+        model,
+        source_id: int,
+        target_id: int,
+        stat_key: str,
+        stats: dict,
+    ) -> None:
+        """迁移流水当前归属，同时保留首次生成该余额快照的顾客身份。"""
+        result = await db.execute(
+            update(model)
+            .where(model.customer_id == int(source_id))
+            .values(
+                origin_customer_id=func.coalesce(
+                    model.origin_customer_id, model.customer_id
+                ),
+                customer_id=int(target_id),
+            )
+        )
+        stats[stat_key] = int(result.rowcount or 0)
+        await db.flush()
+
+    @classmethod
     async def _merge_wallet(
         cls, db: AsyncSession, source: Customer, target: Customer, stats: dict
     ) -> None:
@@ -486,12 +510,9 @@ class CustomerMergeService:
                     remark=f"合并自顾客#{source.id}",
                 )
             )
-        moved_bl = await db.execute(
-            update(BalanceLedger)
-            .where(BalanceLedger.customer_id == source.id)
-            .values(customer_id=target.id)
+        await cls._reassign_ledger(
+            db, BalanceLedger, source.id, target.id, "balance_ledgers", stats
         )
-        stats["balance_ledgers"] = int(moved_bl.rowcount or 0)
         moved_ro = await db.execute(
             update(RechargeOrder)
             .where(RechargeOrder.customer_id == source.id)

@@ -130,3 +130,33 @@ async def test_store_merge_allows_only_same_store_wallet_ledgers():
         db, source_customer_id=101, store_id=7
     )
     db.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["PointLedger", "BalanceLedger"])
+async def test_customer_merge_preserves_original_ledger_customer(model_name):
+    """合并流水时只填充首次来源，不覆盖已记录的原顾客。"""
+    from app.models import BalanceLedger, PointLedger
+    from app.services.customer_merge_service import CustomerMergeService
+
+    model = {"PointLedger": PointLedger, "BalanceLedger": BalanceLedger}[model_name]
+
+    class Result:
+        rowcount = 3
+
+    db = SimpleNamespace(execute=AsyncMock(return_value=Result()), flush=AsyncMock())
+    stats = {}
+
+    await CustomerMergeService._reassign_ledger(
+        db, model, source_id=101, target_id=202, stat_key="moved", stats=stats
+    )
+
+    statement = db.execute.await_args.args[0]
+    compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+    assert "coalesce" in compiled.lower()
+    assert "origin_customer_id" in compiled
+    assert "customer_id" in compiled
+    assert "101" in compiled
+    assert "202" in compiled
+    assert stats["moved"] == 3
+    db.flush.assert_awaited_once()
