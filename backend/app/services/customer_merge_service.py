@@ -440,6 +440,7 @@ class CustomerMergeService:
             db.add(
                 BalanceLedger(
                     customer_id=target.id,
+                    origin_customer_id=source.id,
                     store_id=None,
                     entry_type="MERGE",
                     delta_principal=dp,
@@ -525,6 +526,7 @@ class CustomerMergeService:
             db.add(
                 PointLedger(
                     customer_id=target.id,
+                    origin_customer_id=source.id,
                     order_id=None,
                     refund_id=None,
                     delta=add,
