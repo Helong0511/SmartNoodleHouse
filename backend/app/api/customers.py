@@ -778,7 +778,9 @@ async def merge_customers(
         request=request,
         actor_store_id=int(effective_store) if effective_store else None,
     )
-    await db.commit()
+    # Keep the merge and both audit records in the request-scoped transaction.
+    # get_db commits only after the endpoint returns; an audit failure must roll back
+    # the customer changes instead of leaving a partially audited merge committed.
     await AuditService.log_staff(
         db,
         user=user,
