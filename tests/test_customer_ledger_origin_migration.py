@@ -83,3 +83,45 @@ def test_downgrade_removes_origin_columns_and_indexes():
                 }
     finally:
         engine.dispose()
+
+
+def test_upgrade_repairs_existing_origin_column_without_foreign_key_or_index():
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as conn:
+            _schema(conn)
+            conn.exec_driver_sql("INSERT INTO customers(id) VALUES (1), (2)")
+            # Simulate a partially applied migration: the nullable column was
+            # added, but the FK and supporting index were not created.
+            conn.exec_driver_sql(
+                "ALTER TABLE point_ledger ADD COLUMN origin_customer_id INTEGER NULL"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO point_ledger(id, customer_id, delta, origin_customer_id) "
+                "VALUES (31, 2, 7, 1)"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO balance_ledger(id, customer_id, delta_principal) VALUES (41, 2, 9)"
+            )
+
+            _run(conn, "upgrade")
+            _run(conn, "upgrade")
+
+            for table, row_id in (("point_ledger", 31), ("balance_ledger", 41)):
+                inspector = sa.inspect(conn)
+                foreign_keys = inspector.get_foreign_keys(table)
+                assert any(
+                    fk.get("constrained_columns") == ["origin_customer_id"]
+                    and fk.get("referred_table") == "customers"
+                    and fk.get("referred_columns") == ["id"]
+                    for fk in foreign_keys
+                )
+                assert f"ix_{table}_origin_customer_id" in {
+                    index["name"] for index in inspector.get_indexes(table)
+                }
+                if table == "point_ledger":
+                    assert conn.exec_driver_sql(
+                        "SELECT origin_customer_id FROM point_ledger WHERE id=31"
+                    ).scalar_one() == 1
+    finally:
+        engine.dispose()
