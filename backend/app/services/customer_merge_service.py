@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -122,6 +122,27 @@ class CustomerMergeService:
             ).scalar_one_or_none()
             if foreign_order or foreign_recharge:
                 raise AppException(40301, "源顾客在其他门店有订单或充值，请由总部账号合并")
+            # BalanceLedger.store_id is nullable. NULL rows include HQ/legacy
+            # provenance and MERGE snapshots contain global wallet balances; a
+            # store operator must not move them into a store-visible customer ledger.
+            foreign_or_unscoped_balance_ledger = (
+                await db.execute(
+                    select(BalanceLedger.id)
+                    .where(
+                        BalanceLedger.customer_id == source.id,
+                        or_(
+                            BalanceLedger.store_id.is_(None),
+                            BalanceLedger.store_id != sid,
+                        ),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if foreign_or_unscoped_balance_ledger:
+                raise AppException(
+                    40301,
+                    "源顾客存在总部或归属不明的储值流水，请由总部账号合并",
+                )
 
         before = {
             "target": _customer_snapshot(target),
