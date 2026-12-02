@@ -57,3 +57,34 @@ async def test_customer_merge_does_not_commit_before_staff_audit(monkeypatch):
     db.commit.assert_not_awaited()
     customers.CustomerMergeService.merge.assert_awaited_once()
     customers.AuditService.log_staff.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_request_database_dependency_rolls_back_endpoint_failure(monkeypatch):
+    """get_db owns the request transaction and rolls it back when the endpoint raises."""
+    from app.core import database
+
+    class FakeSession:
+        def __init__(self):
+            self.sync_session = SimpleNamespace(info={})
+            self.commit = AsyncMock()
+            self.rollback = AsyncMock()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    session = FakeSession()
+    monkeypatch.setattr(database, "AsyncSessionLocal", lambda: session)
+
+    dependency = database.get_db()
+    yielded = await anext(dependency)
+    assert yielded is session
+
+    with pytest.raises(RuntimeError, match="staff audit failed"):
+        await dependency.athrow(RuntimeError("staff audit failed"))
+
+    session.commit.assert_not_awaited()
+    session.rollback.assert_awaited_once()
