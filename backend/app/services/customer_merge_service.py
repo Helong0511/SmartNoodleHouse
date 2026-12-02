@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -78,6 +78,34 @@ def _customer_snapshot(c: Customer) -> dict[str, Any]:
 
 class CustomerMergeService:
     @classmethod
+    async def _assert_store_wallet_ledger_scope(
+        cls, db: AsyncSession, *, source_customer_id: int, store_id: int
+    ) -> None:
+        """拒绝门店操作员迁移异店、总部或归属不明的储值流水。
+
+        BalanceLedger 的 NULL store_id 不能推断为本店；MERGE 流水还保存
+        全局余额快照，因此只有总部操作员可处理这类记录。
+        """
+        unscoped_or_foreign = (
+            await db.execute(
+                select(BalanceLedger.id)
+                .where(
+                    BalanceLedger.customer_id == int(source_customer_id),
+                    or_(
+                        BalanceLedger.store_id.is_(None),
+                        BalanceLedger.store_id != int(store_id),
+                    ),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if unscoped_or_foreign is not None:
+            raise AppException(
+                40301,
+                "源顾客存在总部或归属不明的储值流水，请由总部账号合并",
+            )
+
+    @classmethod
     async def merge(
         cls,
         db: AsyncSession,
@@ -122,6 +150,9 @@ class CustomerMergeService:
             ).scalar_one_or_none()
             if foreign_order or foreign_recharge:
                 raise AppException(40301, "源顾客在其他门店有订单或充值，请由总部账号合并")
+            await cls._assert_store_wallet_ledger_scope(
+                db, source_customer_id=int(source.id), store_id=sid
+            )
 
         before = {
             "target": _customer_snapshot(target),
