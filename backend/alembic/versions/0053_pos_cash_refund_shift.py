@@ -120,4 +120,4 @@ def downgrade() -> None:
         if has_index:
             op.drop_index("ix_pr_cashier_shift_status", table_name="payment_refunds")
         if has_column:
-            op.drop_column("cashier_shift_id", table_name="payment_refunds")
+            op.drop_column("payment_refunds", "cashier_shift_id")
