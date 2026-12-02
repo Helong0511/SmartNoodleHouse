@@ -1,0 +1,63 @@
+# 文档复核（2026-11-08）
+# systemd 服务以非 root 用户运行，监听地址、工作目录、环境文件权限和重启策略需与当前 unit 文件一致。变更后执行 systemd-analyze verify、daemon-reload、restart 和 journalctl 脱敏检查；不得在文档中粘贴实际环境变量值。
+# 具体配置以当前 main 的配置文件、CI 和目标环境实际验证为准；不记录真实密钥、密码或 token。
+
+# SmartNoodleHouse — systemd 服务安装（Ubuntu 22.04.5）
+# ═══════════════════════════════════════════════════════════════
+# 服务单元：systemd/smart-noodle.service
+# 作用：开机自启 Uvicorn 内置多进程管理器，监听 127.0.0.1:8000
+# 配套：../nginx/smart-noodle.conf（Nginx 反代 HTTPS）
+# ═══════════════════════════════════════════════════════════════
+
+# ── 前提 ──
+# 1. 已 clone 代码到 /var/www/smart-noodle（或你的路径）
+# 2. 已 cp .env.production.example .env 并填写密钥
+# 3. 已创建 venv 并 pip install -r backend/requirements.lock
+# 4. MySQL / Redis 已启动
+
+# ── 1. 替换部署路径 ──
+# 编辑 systemd/smart-noodle.service，全局替换：
+#   REPLACE_DEPLOY_ROOT → /var/www/smart-noodle
+#
+# 若使用其他路径，所有 REPLACE_DEPLOY_ROOT 须一致。
+
+# ── 2. 目录权限 ──
+sudo mkdir -p /var/www/smart-noodle/uploads /var/www/smart-noodle/logs /etc/smart-noodle/certs
+sudo chown -R www-data:www-data /var/www/smart-noodle/uploads /var/www/smart-noodle/logs
+# .env 由 root 管理、www-data 组只读；服务进程需读取配置，但不得修改密钥文件
+sudo chown root:www-data /var/www/smart-noodle/.env
+sudo chmod 640 /var/www/smart-noodle/.env
+# 项目代码可读即可；venv 须 www-data 可执行
+sudo chown -R root:www-data /var/www/smart-noodle/backend/.venv
+
+# ── 3. 安装单元文件 ──
+sudo cp systemd/smart-noodle.service /etc/systemd/system/smart-noodle.service
+sudo systemctl daemon-reload
+sudo systemctl enable smart-noodle
+sudo systemctl start smart-noodle
+
+# ── 4. 验证 ──
+sudo systemctl status smart-noodle
+curl -s http://127.0.0.1:8000/health
+sudo journalctl -u smart-noodle -f
+
+# ── 5. 更新发布（拉代码后）──
+cd /var/www/smart-noodle
+git pull
+source backend/.venv/bin/activate && pip install -r backend/requirements.lock
+cd frontend && npm ci && npm run build
+sudo systemctl restart smart-noodle
+sudo systemctl reload nginx
+
+# ── 6. 多实例 / 多 Worker ──
+# PROCESS_ROLE 推荐 auto：Uvicorn --workers N 时各 worker 争抢 Redis Leader 锁，
+# 仅持锁进程跑 scheduler / TTS，避免重复调度；人脸识别当前由后端全局 hard-stop 暂停，不会因抢到 Leader 锁而启动。
+# 水平扩展多机时：仅一台可设 PROCESS_ROLE=leader（仍受 Redis 锁保护），其余 PROCESS_ROLE=worker。
+# systemd 单元已强制 Environment=PROCESS_ROLE=auto，覆盖 .env 中误写的 leader。
+
+# ── 常见问题 ──
+# failed (code=exited)  → journalctl -u smart-noodle -n 50 看 Python 报错
+# .env 权限拒绝          → chmod 640 .env && chgrp www-data .env
+# 数据库连不上           → 检查 DATABASE_URL、mysql 是否 listen 127.0.0.1
+# 生产 mock 被拒绝       → .env 中 ALLOW_*_MOCK 须全部为 false
+# 密钥生成               → python scripts/生成密钥.py

@@ -1,0 +1,10 @@
+{
+  "defaultTitle": "点餐",
+  "titleBarColor": "#ff6b35",
+  "backgroundColor": "#f7f7f7",
+  "pullRefresh": true,
+  "usingComponents": {
+    "skeleton": "/components/skeleton/skeleton",
+    "recommend-strip": "/components/recommend-strip/recommend-strip"
+  }
+}

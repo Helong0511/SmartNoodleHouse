@@ -1,0 +1,15 @@
+<view class="page">
+  <privacy-popup id="privacy-popup" />
+
+  <view class="hero">
+    <image class="brand-logo" src="/assets/logo.png" mode="aspectFill" />
+    <view class="sub" a:if="{{storeName}}">{{storeName}}</view>
+    <view class="sub" a:if="{{hasTable}}">{{seatLabel}} {{tableName}}</view>
+  </view>
+
+  <view class="card boot-card">
+    <view class="boot-spinner"></view>
+    <view class="boot-title">正在进入点餐</view>
+    <view class="boot-desc">无需注册即可浏览菜单；开通会员、绑定手机号请在「会员」页操作</view>
+  </view>
+</view>

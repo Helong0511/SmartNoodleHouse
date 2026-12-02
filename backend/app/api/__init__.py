@@ -1,0 +1,121 @@
+from fastapi import APIRouter
+
+from app.api import (
+    ab_experiments,
+    audit_logs,
+    auth,
+    cameras,
+    client_logs,
+    coupons,
+    customers,
+    customers_favorites,
+    dashboard,
+    delivery,
+    delivery_bindings,
+    delivery_maps,
+    delivery_sync,
+    favorites,
+    feedbacks,
+    financial_ledger,
+    flash_sale_admin,
+    health,
+    invoices,
+    marketing,
+    media,
+    member_levels,
+    miniprogram,
+    miniprogram_auth,
+    miniprogram_customer,
+    miniprogram_dine,
+    miniprogram_flash_sale,
+    miniprogram_member,
+    miniprogram_face,
+    miniprogram_menu,
+    miniprogram_party,
+    orders,
+    orders_customer,
+    orders_kitchen,
+    orders_pos,
+    outbox_admin,
+    payments,
+    performance,
+    print_jobs,
+    products,
+    products_categories,
+    products_options,
+    products_schedules,
+    products_stocks,
+    products_taste,
+    products_menu,
+    queue,
+    reconcile,
+    settings,
+    settings_stores,
+    social_benefits,
+    tables,
+    users,
+    wallet,
+    welcome,
+    websocket,
+    pos,
+)
+
+api_router = APIRouter(prefix="/api")
+api_router.include_router(health.router)
+api_router.include_router(media.router)
+api_router.include_router(auth.router)
+api_router.include_router(users.router)
+api_router.include_router(products.router)
+api_router.include_router(products_categories.router)
+api_router.include_router(products_options.router)
+api_router.include_router(products_schedules.router)
+api_router.include_router(products_stocks.router)
+api_router.include_router(products_taste.router)
+api_router.include_router(products_menu.router)
+# orders_customer 须先于 orders，保证 /mine 不被 /{order_id} 抢占
+api_router.include_router(orders_customer.router)
+api_router.include_router(orders.router)
+api_router.include_router(orders_kitchen.router)
+api_router.include_router(orders_pos.router)
+api_router.include_router(outbox_admin.router)
+api_router.include_router(payments.router)
+api_router.include_router(wallet.router)
+api_router.include_router(financial_ledger.router)
+api_router.include_router(feedbacks.router)
+api_router.include_router(print_jobs.router)
+api_router.include_router(pos.router)
+api_router.include_router(customers.router)
+api_router.include_router(customers_favorites.router)
+api_router.include_router(member_levels.router)
+api_router.include_router(coupons.router)
+api_router.include_router(tables.router)
+api_router.include_router(cameras.router)
+api_router.include_router(welcome.router)
+api_router.include_router(dashboard.router)
+api_router.include_router(miniprogram.router)
+api_router.include_router(miniprogram_auth.router)
+api_router.include_router(miniprogram_customer.router)
+api_router.include_router(miniprogram_flash_sale.router)
+api_router.include_router(miniprogram_dine.router)
+api_router.include_router(miniprogram_member.router)
+api_router.include_router(miniprogram_face.router)
+api_router.include_router(miniprogram_menu.router)
+api_router.include_router(miniprogram_party.router)
+api_router.include_router(delivery.router)
+api_router.include_router(delivery_bindings.router)
+api_router.include_router(delivery_maps.router)
+api_router.include_router(delivery_sync.router)
+api_router.include_router(settings.router)
+api_router.include_router(settings_stores.router)
+api_router.include_router(client_logs.router)
+api_router.include_router(websocket.router)
+api_router.include_router(audit_logs.router)
+api_router.include_router(ab_experiments.router)
+api_router.include_router(performance.router)
+api_router.include_router(favorites.router)
+api_router.include_router(invoices.router)
+api_router.include_router(queue.router)
+api_router.include_router(social_benefits.router)
+api_router.include_router(marketing.router)
+api_router.include_router(flash_sale_admin.router)
+api_router.include_router(reconcile.router)

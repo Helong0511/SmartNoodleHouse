@@ -1,0 +1,336 @@
+# 文档复核（2026-11-08）
+# 本文件命令可能依赖当前目录、Windows PowerShell 版本和本机服务状态。执行前核对当前 main 文档与 lockfile；不得直接将开发命令用于生产。输出日志前脱敏环境变量、token、密码和个人数据。
+# 具体配置以当前 main 的配置文件、CI 和目标环境实际验证为准；不记录真实密钥、密码或 token。
+
+# SmartNoodleHouse 启动命令
+# ═══════════════════════════════════════════════════════════════
+# 本地开发  Windows 11（本机路径 E:\SmartNoodleHouse）
+# 生产部署  Ubuntu 22.04.5（见 scripts/生产部署-ubuntu.txt）
+# ═══════════════════════════════════════════════════════════════
+#
+# 环境文件（项目根目录，三选一复制为 .env）：
+#   .env.development.example  → 本地 Windows 联调（copy 为 .env）
+#   .env.production.example   → 生产 Ubuntu 部署（cp 为 .env）
+#   .env.example              → 全量字段参考模板
+#
+# 小程序 API 地址：miniprogram-*/config/env.js（见同目录 环境说明.txt）
+#   模拟器     自动 → 127.0.0.1:8000
+#   真机       自动 → 192.168.1.110:8000（改 DEV_LAN_HOST 即可）
+#   正式版     PROD_API_BASE → https://your-domain.com/api
+#               隐私开关：项目根 .env 的 ENABLE_WX_PRIVACY_APIS / ENABLE_ALIPAY_PRIVACY_APIS=true
+#               （由后端 GET /api/miniprogram/config 下发；勿再改 config/env.js 内已 @deprecated 字段）
+#
+# ── 开放平台入口（常用）──
+#   微信公众平台（小程序）：https://mp.weixin.qq.com
+#   微信开放平台：          https://open.weixin.qq.com
+#   微信小程序开发文档：    https://developers.weixin.qq.com/miniprogram/dev/framework/
+#   支付宝开放平台：        https://open.alipay.com
+#   支付宝开放文档：        https://opendocs.alipay.com
+#
+# ── 正式版上线检查清单（微信 / 支付宝分开）──
+#
+# 【后端 .env 生产】cp .env.production.example .env
+#   生成密钥：python scripts/gen_secrets.py  （输出粘贴进 .env，勿提交）
+#   APP_ENV=production、APP_DEBUG=false
+#   PROCESS_ROLE=auto（推荐；systemd 单元也会覆盖为 auto + Redis Leader 锁）
+#   H5_PUBLIC_BASE_URL=https://你的域名
+#   MINI_PROGRAM_ENV_VERSION=release
+#   WECHAT_* / ALIPAY_* 支付与小程序密钥齐全
+#   ALIPAY_AES_KEY=开放平台接口内容加密 AES（支付宝手机号解密）
+#   DISPLAY_SCREEN_TOKEN / JWT_AUDIENCE / CUSTOMER_JWT_EXPIRE_MINUTES 见 .env.production.example
+#
+# 【微信小程序 miniprogram-wechat】
+#   入口：https://mp.weixin.qq.com （开放平台 https://open.weixin.qq.com ）
+#   config/env.js：PROD_API_BASE=https://你的域名/api
+#   项目根 .env：ENABLE_WX_PRIVACY_APIS=true（经 /miniprogram/config 下发，勿改 env.js 弃用字段）
+#   https://mp.weixin.qq.com → 开发管理 → 开发设置 → 服务器域名（request/upload/download 均 HTTPS）
+#   https://mp.weixin.qq.com → 设置 → 服务内容声明 → 用户隐私保护指引
+#     勾选：收集昵称头像、收集手机号；提交并发布
+#   主体须非个人且已认证（getPhoneNumber 要求）
+#   桌台一码通扫：开通 URL Link、明文 Scheme（开发版用 getwxacode 调试码）
+#   上传前 project.config.json → setting.urlCheck=true 并真机验证合法域名
+#   app.json 已含 __usePrivacyCheck__；头像/手机号在公众平台「用户隐私保护指引」声明
+#   文档：https://developers.weixin.qq.com/miniprogram/dev/framework/user-privacy/PrivacyAuthorize.html
+#
+# 【支付宝小程序 miniprogram-alipay】
+#   入口：https://open.alipay.com （文档 https://opendocs.alipay.com ）
+#   config/env.js：PROD_API_BASE=https://你的域名/api
+#   项目根 .env：ENABLE_ALIPAY_PRIVACY_APIS=true（经 /miniprogram/config 下发）
+#   https://open.alipay.com → 小程序 → 开发设置 → 服务器域名白名单（HTTPS）
+#   基础设置 → 小程序隐私政策（声明手机号等收集类型）
+#   能力申请 → 获取会员手机号；开发设置 → 接口内容加密方式 → ALIPAY_AES_KEY
+#   app.json 已 usePrivacyCheck:true；手机号须两步按钮（先隐私同意再 getAuthorize）
+#   文档：https://opendocs.alipay.com/mini/api/getphonenumber
+#
+# 【调试版 vs 正式版 对照】
+#   项              调试 develop/trial          正式 release
+#   小程序 API      DEV_LAN / 127.0.0.1         PROD_API_BASE HTTPS
+#   隐私 API 开关   开发可开 .env                       根 .env ENABLE_*_PRIVACY_APIS=true
+#   合法域名校验    可关闭 urlCheck             必须开启并配置域名
+#   桌台码跳转      MINI_PROGRAM_ENV_VERSION=develop  =release
+#   H5 扫码地址     http://局域网IP:5173        https://域名
+#   支付 mock       ALLOW_PAYMENT_MOCK=true     false
+#
+# 【支付宝】本机模拟器报「未配置域名白名单 / 无权访问域名」──
+# 原因：本机 API 是 http://127.0.0.1，不可能写进开放平台白名单；IDE 默认会拦。
+# 处理（仅调试生效，不影响正式上线代码）：
+#   1. 支付宝开发者工具右上角「详情」→「域名信息」
+#   2. 勾选「忽略 httpRequest 域名合法性检查（仅本地模拟、预览和远程调试生效）」
+#   3. 重新编译 / 刷新
+# 正式版仍须：open.alipay.com → 开发设置 → 服务器域名白名单（HTTPS）
+# 详细对照：miniprogram-alipay/config/环境说明.txt 、miniprogram-wechat/config/环境说明.txt
+#
+# ── 微信真机调试「ws://10.8.x.x:8001 失败」──
+# 这是开发者工具调试通道（8001），不是业务 API（8000）。
+# 原因：电脑开了 VPN，工具误选 VPN 网卡 IP（如 10.8.1.2），手机连不上。
+# 处理（任选）：
+#   1. 真机调试前暂时关闭 VPN（推荐）
+#   2. 弹窗点「确定」→ 自动切广域网模式，仍可调试（稍慢）
+#   3. 设备管理器禁用 VPN 虚拟网卡，或调低 VPN 网卡优先级
+# 业务 API 须：后端 --host 0.0.0.0:8000 + 手机与电脑同一 WiFi + 勾选「不校验合法域名」
+#
+# ── 微信真机「人脸迎宾」打不开摄像头 / 授权失败 ──
+# 现象：设置页只有「选中的照片或视频」，没有「摄像头」→ 公众平台未声明摄像头
+# 1. 登录 https://mp.weixin.qq.com → 设置 → 服务内容声明 → 用户隐私保护指引
+#    → 勾选「摄像头（访问你的摄像头）」→ 保存并发布（测试号也要配）
+# 2. 重新编译上传小程序后，真机点「打开摄像头采集」
+# 3. iPhone 额外检查：设置 → 微信 → 摄像头 → 允许
+# 4. 若仍失败：设置 → 微信 → 小程序 → 找到本测试号 → 打开摄像头
+# 5. 拍照后失败再看后端（uvicorn --host 0.0.0.0:8000、人脸检测报错文案）
+#
+# ── 微信头像/昵称/手机号 chooseAvatar:fail scope not declared ──
+# 报错：chooseAvatar:fail api scope is not declared in the privacy agreement
+# 原因：公众平台《用户隐私保护指引》未声明对应能力（代码无法替代，与 app.json 无关）
+# 1. 登录 https://mp.weixin.qq.com → 设置 → 服务内容声明 → 用户隐私保护指引 → 更新/去完善
+# 2. 在「开发者处理的信息」中勾选（用途示例：会员注册与展示）：
+#      ☑ 收集你的昵称、头像   → chooseAvatar、input type=nickname
+#      ☑ 收集你的手机号       → getPhoneNumber（须非个人主体且已认证）
+# 3. 填写联系方式、存储期限等必填项 → 提交审核（测试号也要配）
+# 4. 审核通过后等待约 5 分钟生效；开发者工具清缓存 → 重新编译
+# 5. 小程序内须先点「同意隐私指引」，再点头像/昵称/手机号
+# 6. 相册选头像不受此限制，可先用手输昵称 +「从相册选择头像」完成注册
+#
+# ── 支付宝头像/昵称/手机号（2024-07 组件化 + 隐私政策）──
+# 1. https://open.alipay.com → 小程序详情 → 基础设置 → 小程序隐私政策（2025 起含 SDK/插件声明）
+# 2. app.json 已启用 usePrivacyCheck: true；真机预览隐私弹窗（开发者工具不支持）
+# 3. 绑定「获取会员手机号」并完成用户信息申请；开发设置配置 AES 密钥 → .env ALIPAY_AES_KEY
+# 4. 发正式版前将项目根 .env 中 ENABLE_ALIPAY_PRIVACY_APIS 改为 true（经 /miniprogram/config 下发）
+# 5. 头像/昵称使用 chooseAvatar + input type=nickname（勿再用 my.getOpenUserInfo 一键取）
+# 文档：https://opendocs.alipay.com/mini/api/getphonenumber
+#
+# ── 厨房热敏打印机（芯烨 XP-80T USB+WiFi）──
+# XP-80T WiFi 是局域网 ESC/POS 打印，不是芯烨云打印。
+#   1. 打印机连店内 WiFi，打印自检页查看 IP（如 192.168.1.200）
+#   2. .env：XPYUN_ENABLED=true、PRINTER_MODE=local、PRINTER_HOST=打印机IP、PRINTER_PORT=9100
+#   3. 制作单订单号开关 KITCHEN_TICKET_ORDER_NO=barcode|text|off（barcode=CODE-128+单号；改后重启 uvicorn）
+#   4. 后端须与打印机同一局域网（或路由可达）；重启 uvicorn
+#   5. 联调脚本（独立，不读 .env、不引用业务代码）：
+#        python tests/test_printer_live.py
+#        python tests/test_printer_live.py --host 192.168.1.150 --check
+#   6. KDS 点「开始制作」或订单「补打小票」测试
+# 若使用芯烨「云打印机」型号（非 XP-80T 局域网版）：
+#   PRINTER_MODE=xpyun，并配置 XPYUN_USER / XPYUN_USER_KEY / XPYUN_PRINTER_SN
+#   开放平台 https://www.xpyun.net
+#
+# ── 规格「默认项」不保存/不显示 ──
+# 1. 执行 sql/tools/009_option_is_default.sql（老库加 is_default 列）
+# 2. 修改 backend 代码后必须重启 uvicorn（否则 API 仍返回旧字段，保存会被静默丢弃）
+# 3. 规格管理页可点「设为默认」，或编辑选项打开「设为默认」开关
+# 4. 仍不显示：netstat -ano | findstr :8000 若同时出现 127.0.0.1 与 0.0.0.0 两个 LISTENING，
+#    关掉多余进程，只保留 --host 0.0.0.0:8000 那一个。
+#
+# ── 真机扫「二合一桌台码」显示 127.0.0.1 / 网络出错 ──
+# 原因：.env 里 H5_PUBLIC_BASE_URL 或已打印的二维码仍是 http://127.0.0.1:5173
+#       手机访问 127.0.0.1 等于访问手机自身，不是开发电脑。
+# 处理：
+#   1. .env 设置 H5_PUBLIC_BASE_URL=http://192.168.1.110:5173、DEV_LAN_HOST=192.168.1.110
+#   2. VITE_API_BASE_URL=/api（勿写 127.0.0.1:8000）
+#   3. 前端 npm run dev 须监听 0.0.0.0（vite.config 已 host:0.0.0.0）
+#   4. 重启后端 + 前端；后台「桌台管理」重新打印/下载二维码（旧 BMP 内 URL 不会自动变）
+#   5. 手机与电脑同一 WiFi；浏览器可先测 http://192.168.1.110:5173/scan?token=桌台token
+# 说明：微信「真机调试」专用码在开发者工具里生成；桌台二合一码先开 H5 再跳小程序 develop 版。
+# 小程序跳转：
+#   - 微信 Scheme 须带 env_version=develop（.env MINI_PROGRAM_ENV_VERSION）
+#   - 微信内浏览器优先用 URL Link；若报 85407：公众平台开启明文 Scheme / URL Link
+#   - 本地最稳：后台桌码弹窗「微信开发调试码」= 官方小程序码（getwxacode）；勿扫 weixin:// 普通二维码
+#   - 或：系统浏览器打开 H5 再点「微信点餐」；或开发者工具「真机调试」码
+#   - 支付宝须配置 ALIPAY_APP_ID；开发版需先 IDE 预览扫码并开「联调设置」
+#
+#    说明旧 uvicorn 子进程占用了本机地址，先执行下方「释放端口」再启动后端
+
+# ────────── Windows 11：释放端口（PowerShell）──────────
+foreach ($port in 8000, 5173) {
+  $conns = Get-NetTCPConnection -LocalPort $port -ErrorAction SilentlyContinue
+  if ($conns) {
+    $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique | Where-Object { $_ -gt 0 }
+    foreach ($procId in $pids) {
+      Write-Host "端口 $port 被占用 PID=$procId，结束进程"
+      Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+    }
+  } else {
+    Write-Host "端口 $port 空闲"
+  }
+}
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match 'uvicorn' } | ForEach-Object {
+  Write-Host "结束 uvicorn PID=$($_.ProcessId)"
+  Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+}
+Start-Sleep -Seconds 1
+
+# ────────── Windows 11：后端（PowerShell 终端 1）──────────
+cd E:\SmartNoodleHouse\backend
+
+# 模拟器调试（仅本机访问）
+# --reload-dir 只盯代码：勿监视整个 backend/，否则 uploads 抓拍/漏检 jpg 会反复热重启，
+# 前端 Vite 代理就会刷「后端暂时不可用（可能正在热重载）」
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir app --reload-dir ../camera
+
+# 真机调试（手机需能访问电脑局域网 IP）
+# python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app --reload-dir ../camera
+
+# 本地 API: http://127.0.0.1:8000
+# 真机 API: http://192.168.1.110:8000
+# 文档:     http://127.0.0.1:8000/docs
+
+# ────────── Windows 11：前端（PowerShell 终端 2）──────────
+cd E:\SmartNoodleHouse\frontend
+# 首次: npm install
+
+# 仅本机浏览器
+npm run dev -- --host 0.0.0.0 --port 5173
+
+# 手机访问 H5 扫码页（需 .env 中 H5_PUBLIC_BASE_URL=http://192.168.1.110:5173）
+# npm run dev -- --host 0.0.0.0 --port 5173
+
+# 本地: http://127.0.0.1:5173
+
+# ────────── Windows 11：联调冒烟（后端须已启动）──────────
+# 本地多门店联调：先导入 sql/struct.sql + sql/data_sys.sql + sql/data_custom.sql，再导入 sql/data_test.sql（补齐 SH02 菜品/桌台/员工）
+# cd E:\SmartNoodleHouse
+# python tests/live_miniprogram_smoke.py
+#
+# 全链路内存模拟（不依赖 MySQL，约 1~2 分钟）：
+# python tests/simulation_e2e.py
+#
+# 会员等级 / 偏好评分单测：
+# python -m pytest tests/test_member_levels_admin.py tests/test_preference_scoring.py -v
+#
+# 厨房软认领单测：
+# python -m pytest tests/test_kitchen_claim.py -v
+#
+# 已有库补厨房认领列：
+# mysql ... < sql/tools/012_kitchen_claim.sql
+#
+# 已有库补微信/支付宝分渠道注册标记：
+# mysql ... < sql/tools/013_channel_profile_completed.sql
+#
+# 已有库补微信/支付宝分渠道昵称头像：
+# mysql ... < sql/tools/014_channel_profile_display.sql
+#
+# 已有库补顾客扫码注册门店：
+# mysql ... < sql/tools/015_customer_registered_store.sql
+#
+# 已有库补分类购买依赖（加料须先点面等）：
+# mysql ... < sql/tools/016_category_require_categories.sql
+# 或: python scripts/_run_sql_migrations.py sql/tools/016_category_require_categories.sql
+#
+# 已有库补餐品级购买依赖（方案 A：餐品可勾分类/指定餐品）：
+# mysql ... < sql/tools/017_product_require_prerequisites.sql
+# 或: python scripts/_run_sql_migrations.py sql/tools/017_product_require_prerequisites.sql
+#
+# 已有库补分类分时段排序：
+# mysql ... < sql/tools/018_category_sort_schedules.sql
+# 或: python scripts/_run_sql_migrations.py sql/tools/018_category_sort_schedules.sql
+#
+# 已有库：券同模板可多张（去 uk_cc_customer_template）：
+# mysql ... < sql/tools/021_voucher_multi_issue.sql
+#
+# 已有库：账本/积分幂等唯一索引：
+# mysql ... < sql/tools/022_ledger_idempotency_unique.sql
+# （若有历史重复流水须先清洗，否则加索引会失败）
+#
+# 已有库：门店经纬度 + 规格组门店隔离：
+# mysql ... < sql/tools/023_store_geo_option_scope.sql
+# 或 alembic upgrade 到 0011_store_geo_option_scope
+# 门店设置补 lat/lng 后启用天气口味加权
+#
+# 已有库：口味场景/天气加权开关（默认 true）：
+# mysql ... < sql/tools/024_preference_scene_settings.sql
+# 规格编码门店前缀（0000-/SH01-）：
+# mysql ... < sql/tools/025_option_code_store_prefix.sql
+# 分类编号 + 餐品/规格编码字段加长：
+# mysql ... < sql/tools/026_category_no_and_code_lengths.sql
+
+
+叫号屏地址（调试环境）
+http://127.0.0.1:5173/display?store_id=1&token=VOpC_mpYINx2LA67gI-bNeeXqJI7qkLb
+
+
+选择 餐品后   点击 【加入购物车】按钮成功后 直接跳转到  购物车页面
+微信、支付宝 小程序 同步
+
+cd E:\SmartNoodleHouse\backend; python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app --reload-dir ../camera
+
+cd E:\SmartNoodleHouse\frontend
+npm install
+npm run build
+npm run dev -- --host 0.0.0.0 --port 5173
+
+# ---- 以下勿再粘贴真实密钥 / 手机号 / 付款码 ----
+# 应用公钥 / 应用私钥 / 支付宝公钥：仅保存在本地 .env，勿写入本文件。
+# 粘贴 PKCS8 私钥内容到 .env 的 ALIPAY_PRIVATE_KEY，勿提交真实密钥。
+# ALIPAY_PUBLIC_KEY = 支付宝公钥，非应用私钥。
+# 示例手机号请用 13800138000 等明显虚假号码。
+
+hel290390@gmail.com
+gpt-5.6-sol
+
+sk-1wDVfl9SKDxnHIcwybTZnKdaOues2xmg1iMA03s1aWyIW2Cq
+AfLNAW97a4kEJJHCqNw9f6NPPS79Vt45kLCuIhbGZtjBOrZx
+setx APISPACE_API_KEY "eivjqkfLBIHDlYd0Z9pZQZpQcrTiHrbWnbNXKJaO0GVuQjii"
+
+
+setx APISPACE_API_KEY "lvFLoISXYg5FgwrY7YDNB355Lb3AqSPes1MzOudei7EhZK1N"
+
+git clone git@github.com:Helong0511/SmartNoodleHouse.git  SmartNoodleHouse_20261014
+
+
+
+rtsp://192.168.1.189:554/Streaming/Channels/102
+rtsp://192.168.1.189:554/Streaming/Channels/101
+admin
+He00407
+
+
+# ---------- 场景：生产 Ubuntu 迎宾 TTS（温柔女声）----------
+# .env：TTS_PROVIDER=edge  TTS_VOICE=gentle_female  TTS_RATE=-10%
+sudo apt update
+sudo apt install -y ffmpeg espeak espeak-data espeak-ng espeak-ng-data
+# 后端 venv 内：
+#   pip install "edge-tts>=6.1.0,<8.0"
+# 改完 .env 后：
+#   sudo systemctl restart smart-noodle
+# 离线兜底（机械音）才需要 espeak；神经女声依赖出网 + ffmpeg
+
+sudo apt update
+sudo apt install -y ffmpeg espeak espeak-ng
+
+cd /path/to/SmartNoodleHouse/backend
+source ../.venv/bin/activate   # 按你实际 venv 路径
+pip install -r requirements.txt
+# 或：pip install "edge-tts>=6.1.0,<8.0"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
