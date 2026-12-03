@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from types import SimpleNamespace
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -27,6 +26,27 @@ def _ledger_customer_filter(customer_id: int):
     """Match both current ownership and preserved original-customer attribution."""
     cid = int(customer_id)
     return or_(BalanceLedger.customer_id == cid, BalanceLedger.origin_customer_id == cid)
+
+def _wallet_customer_search_item(customer: Customer, *, merged_source: bool = False) -> dict:
+    """Serialize merged sources as opaque references; never return their personal data."""
+    if merged_source:
+        return {
+            "id": int(customer.id),
+            "customer_no": customer.customer_no,
+            "display_name": f"已合并顾客 #{int(customer.id)}",
+            "nickname": None,
+            "phone": None,
+            "avatar_url": None,
+        }
+    return {
+        "id": customer.id,
+        "customer_no": customer.customer_no,
+        **CustomerService.identity_name_payload(customer),
+        "phone": customer.phone,
+        "avatar_url": customer.avatar_url,
+        **BalanceService.snapshot(customer),
+    }
+
 
 
 
@@ -508,7 +528,7 @@ async def search_customers_for_wallet(
     if include_merged:
         cond = CustomerService.keyword_condition(keyword)
         merged_q = (
-            select(Customer.id, Customer.customer_no)
+            select(Customer)
             .join(BalanceLedger, BalanceLedger.origin_customer_id == Customer.id)
             .where(Customer.status == 0, cond)
             .distinct()
@@ -519,23 +539,13 @@ async def search_customers_for_wallet(
             merged_q = merged_q.where(BalanceLedger.store_id == int(store_id))
         merged_rows = (await db.execute(merged_q)).all()
         seen = {int(c.id) for c in rows}
-        for customer_id, customer_no in merged_rows:
-            if int(customer_id) not in seen and len(rows) < limit:
-                rows.append(SimpleNamespace(
-                    id=int(customer_id), customer_no=customer_no, status=0,
-                    display_name=f"已合并顾客 #{int(customer_id)}", nickname=None,
-                    phone=None, avatar_url=None,
-                ))
-                seen.add(int(customer_id))
+        for customer in merged_rows:
+            if int(customer.id) not in seen and len(rows) < limit:
+                rows.append(customer)
+                seen.add(int(customer.id))
+    merged_source_ids = {int(c.id) for c in merged_rows}
     items = [
-        {
-            "id": c.id,
-            "customer_no": c.customer_no,
-            **CustomerService.identity_name_payload(c),
-            "phone": c.phone,
-            "avatar_url": c.avatar_url,
-            **BalanceService.snapshot(c),
-        }
+        _wallet_customer_search_item(c, merged_source=int(c.id) in merged_source_ids)
         for c in rows
     ]
     return success({"items": items}, request=request)
