@@ -525,6 +525,7 @@ async def search_customers_for_wallet(
     rows, _total = await CustomerService.search_active_customers(
         db, keyword, page=1, page_size=limit, store_id=store_id
     )
+    merged_rows: list[Customer] = []
     if include_merged:
         cond = CustomerService.keyword_condition(keyword)
         merged_q = (
@@ -537,7 +538,7 @@ async def search_customers_for_wallet(
         )
         if store_id is not None:
             merged_q = merged_q.where(BalanceLedger.store_id == int(store_id))
-        merged_rows = (await db.execute(merged_q)).all()
+        merged_rows = list((await db.execute(merged_q)).scalars().all())
         seen = {int(c.id) for c in rows}
         for customer in merged_rows:
             if int(customer.id) not in seen and len(rows) < limit:
