@@ -105,7 +105,8 @@ async def test_opposite_direction_customer_merges_serialize_without_partial_writ
             ).scalars().all()
             assert len(merge_ledgers) == 1
             assert merge_ledgers[0].customer_id == active[0].id
-            assert merge_ledgers[0].delta == 17 if merge_ledgers[0].origin_customer_id == second_id else 11
+            expected_delta = 17 if merge_ledgers[0].origin_customer_id == second_id else 11
+            assert merge_ledgers[0].delta == expected_delta
     finally:
         async with maker() as cleanup:
             await cleanup.execute(
