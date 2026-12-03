@@ -136,17 +136,24 @@ class CustomerMergeService:
             raise AppException(40062, "源顾客已禁用/已合并")
         if actor_store_id is not None:
             sid = int(actor_store_id)
+            # NULL ownership is unscoped, not implicitly local to the operator's store.
             foreign_order = (
                 await db.execute(
                     select(Order.id)
-                    .where(Order.customer_id == source.id, Order.store_id != sid)
+                    .where(
+                        Order.customer_id == source.id,
+                        or_(Order.store_id.is_(None), Order.store_id != sid),
+                    )
                     .limit(1)
                 )
             ).scalar_one_or_none()
             foreign_recharge = (
                 await db.execute(
                     select(RechargeOrder.id)
-                    .where(RechargeOrder.customer_id == source.id, RechargeOrder.store_id != sid)
+                    .where(
+                        RechargeOrder.customer_id == source.id,
+                        or_(RechargeOrder.store_id.is_(None), RechargeOrder.store_id != sid),
+                    )
                     .limit(1)
                 )
             ).scalar_one_or_none()
