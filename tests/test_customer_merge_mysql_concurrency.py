@@ -80,7 +80,7 @@ async def test_opposite_direction_customer_merges_serialize_without_partial_writ
         outcomes = await asyncio.wait_for(asyncio.gather(*tasks), timeout=20)
         assert sorted(kind for kind, _ in outcomes) == ["committed", "rejected"]
         rejected = next(value for kind, value in outcomes if kind == "rejected")
-        assert "源顾客已禁用/已合并" in str(rejected)
+        assert "目标顾客已禁用/已合并" in str(rejected)
 
         async with maker() as verify:
             customers = (
