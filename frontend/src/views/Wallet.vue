@@ -58,7 +58,6 @@
                   <div v-if="row.origin_customer_id && row.origin_customer_id !== row.customer_id" class="cust-sub origin-customer">
                     原账户：已合并顾客 #{{ row.origin_customer_id }}
                   </div>
-                  </div>
                 </div>
               </div>
             </template>
