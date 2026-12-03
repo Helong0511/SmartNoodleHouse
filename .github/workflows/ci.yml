@@ -415,6 +415,8 @@ jobs:
             tests/test_wallet_refund_mysql_concurrency.py \
             tests/test_points_refund_mysql_concurrency.py \
             tests/test_recharge_idempotency_mysql_concurrency.py \
+            tests/test_customer_merge_wallet_scope_mysql.py \
+            tests/test_customer_merge_mysql_concurrency.py \
             tests/test_reconcile_store_scope.py tests/测试_营收统计.py
   frontend-build:
     runs-on: ubuntu-latest
