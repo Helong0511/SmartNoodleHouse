@@ -42,11 +42,12 @@ async def test_store_merge_rejects_null_store_order_and_recharge_before_mutation
         execute=AsyncMock(
             side_effect=[
                 _Result(rows=[target, source]),
-                *(
-                    [_Result(scalar=9001)]
-                    if model is Order
-                    else [_Result(scalar=None), _Result(scalar=9001)]
-                ),
+                _Result(scalar=9001)
+                if model is Order
+                else _Result(scalar=None),
+                _Result(scalar=9001)
+                if model is RechargeOrder
+                else _Result(scalar=None),
             ]
         )
     )
@@ -80,7 +81,7 @@ async def test_store_merge_rejects_null_store_order_and_recharge_before_mutation
         )
 
     expected_query_index = 1 if model is Order else 2
-    assert db.execute.await_count == expected_query_index + 1
+    assert db.execute.await_count == 3
     statement = db.execute.await_args_list[expected_query_index].args[0]
     compiled = str(statement.compile(dialect=mysql.dialect()))
     assert f"{expected_table}.store_id IS NULL" in compiled
