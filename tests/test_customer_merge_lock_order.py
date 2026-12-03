@@ -34,4 +34,4 @@ async def test_merge_orders_customer_rows_before_for_update():
     order_by = tuple(statement._order_by_clauses)
 
     assert len(order_by) == 1
-    assert order_by[0].compare(Customer.id)
+    assert order_by[0].compare(Customer.id.property.columns[0])
