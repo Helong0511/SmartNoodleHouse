@@ -9,10 +9,19 @@
     <div v-else class="cards">
       <div class="card"><div class="label">备用金</div><div class="val">¥{{ data.opening_float || '0.00' }}</div></div>
       <div class="card"><div class="label">现金收款</div><div class="val cash">¥{{ data.total_cash || '0.00' }}</div></div>
+      <div class="card"><div class="label">现金退款</div><div class="val cash">−¥{{ data.total_cash_refunds || '0.00' }}</div></div>
       <div class="card"><div class="label">微信收款</div><div class="val wx">¥{{ data.total_wechat || '0.00' }}</div></div>
       <div class="card"><div class="label">支付宝收款</div><div class="val ali">¥{{ data.total_alipay || '0.00' }}</div></div>
       <div class="card total"><div class="label">今日合计</div><div class="val">¥{{ data.total_amount || '0.00' }}</div></div>
     </div>
+    <el-alert
+      v-if="Number(data.unattributed_cash_refund_count || 0) > 0"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="refund-warning"
+      :title="`有 ${data.unattributed_cash_refund_count} 笔历史现金退款（¥${data.unattributed_cash_refunds || '0.00'}）尚未绑定收银班次；该金额未计入上方现金退款，请核对账务归属。`"
+    />
     <p class="hint">仅显示您本人今日收款数据</p>
   </div>
 </template>
@@ -61,5 +70,6 @@ onMounted(async () => {
 .val.cash { color: #f5c87c; }
 .val.wx { color: #6ee7a7; }
 .val.ali { color: #5ba8f5; }
+.refund-warning { max-width: 720px; margin: 18px auto 0; }
 .hint { text-align: center; color: #7a9cc4; margin-top: 24px; font-size: 14px; }
 </style>

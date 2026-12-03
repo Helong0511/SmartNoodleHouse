@@ -329,11 +329,12 @@ async def pay_order_cash(
     if not order:
         raise AppException(40404, "订单不存在", status_code=404)
     assert_order_store_access(user, order)
-    await PosShiftService.require_open_shift(db, user.id, store_id=order.store_id)
+    shift = await PosShiftService.require_open_shift_for_update(db, user.id, store_id=order.store_id)
     payment, pay_data = await PaymentService.settle_cash_payment(
         db,
         order,
         operator_id=user.id,
+        cashier_shift_id=shift.id,
         amount=body.amount,
         received_amount=body.received_amount,
         change_amount=None,
@@ -407,7 +408,7 @@ async def create_pos_scan_payment(
     if not order:
         raise AppException(40404, "订单不存在", status_code=404)
     assert_order_store_access(user, order)
-    await PosShiftService.require_open_shift(db, user.id, store_id=order.store_id)
+    shift = await PosShiftService.require_open_shift_for_update(db, user.id, store_id=order.store_id)
     channel_type = "micropay" if provider == "WECHAT" else "barcode"
     payment, pay_data = await PaymentService.create_payment(
         db,
@@ -416,6 +417,7 @@ async def create_pos_scan_payment(
         channel_type,
         customer_id=None,
         operator_id=user.id,
+        cashier_shift_id=shift.id,
         extra={"auth_code": auth_code},
         amount=data.amount,
     )
@@ -554,12 +556,31 @@ async def sync_refund(refund_no: str, request: Request, db: DbSession, user: Cur
     if not row:
         raise AppException(40492, "退款单不存在", status_code=404)
     order = await db.get(Order, row.order_id)
-    if order:
-        assert_order_store_access(user, order)
+    if not order:
+        raise AppException(40404, "退款关联订单不存在", status_code=404)
+    assert_order_store_access(user, order)
     before_status = row.status
     row = await PaymentService.sync_refund_status(db, row)
-    # Persist the authoritative refund state before publishing the real-time event.
-    # DbSession commits at dependency teardown, after this endpoint returns.
+    await AuditService.log_staff(
+        db,
+        user=user,
+        action="payment.refund.sync",
+        module="payment",
+        target_type="payment_refund",
+        target_id=int(row.id),
+        detail={
+            "refund_no": row.refund_no,
+            "order_id": int(row.order_id),
+            "payment_id": int(row.payment_id),
+            "amount": str(row.amount),
+            "before_status": before_status,
+            "after_status": row.status,
+        },
+        request=request,
+        store_id=int(order.store_id) if order.store_id is not None else None,
+    )
+    # Persist the authoritative refund state and its audit record before publishing
+    # the real-time event.
     await db.commit()
     if before_status != "SUCCESS" and row.status == "SUCCESS" and order:
         try:

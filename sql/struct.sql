@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS `ab_experiments` (
 -- ----------------------------
 CREATE TABLE IF NOT EXISTS `balance_ledger` (
   `id` bigint UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `customer_id` bigint UNSIGNED NOT NULL COMMENT '顾客 → customers.id',
+  `customer_id` bigint UNSIGNED NOT NULL COMMENT '顾客 → customers.id（当前资产归属）',
+  `origin_customer_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '原账户 → customers.id（历史余额快照来源；NULL=来源未知）',
   `store_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '发生门店 → stores.id',
   `order_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '关联餐饮订单 → orders.id',
   `recharge_order_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '关联充值单 → recharge_orders.id',
@@ -79,10 +80,12 @@ CREATE TABLE IF NOT EXISTS `balance_ledger` (
   UNIQUE INDEX `uk_bl_refund`(`refund_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_bl_biz_no`(`biz_no` ASC) USING BTREE,
   INDEX `idx_bl_customer_created`(`customer_id` ASC, `created_at` ASC) USING BTREE,
+  INDEX `ix_balance_ledger_origin_customer_id`(`origin_customer_id` ASC) USING BTREE,
   INDEX `idx_bl_store_created`(`store_id` ASC, `created_at` ASC) USING BTREE,
   INDEX `idx_bl_payment`(`payment_id` ASC) USING BTREE,
   INDEX `idx_bl_operator`(`operator_id` ASC) USING BTREE,
   CONSTRAINT `fk_bl_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_balance_ledger_origin_customer` FOREIGN KEY (`origin_customer_id`) REFERENCES `customers` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
   CONSTRAINT `fk_bl_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_bl_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_bl_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
@@ -961,6 +964,7 @@ CREATE TABLE IF NOT EXISTS `payment_refunds` (
   `refund_no` varchar(40) NOT NULL COMMENT '退款单号',
   `payment_id` bigint UNSIGNED NOT NULL COMMENT '原支付单 → payments.id',
   `order_id` bigint UNSIGNED NOT NULL COMMENT '关联订单 → orders.id',
+  `cashier_shift_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT 'POS现金退款执行班次 → cashier_shifts.id',
   `amount` decimal(10, 2) NOT NULL COMMENT '退款金额',
   `reason` varchar(255) NULL DEFAULT NULL COMMENT '退款原因',
   `status` varchar(20) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/PROCESSING/SUCCESS/FAILED/CLOSED',
@@ -982,9 +986,11 @@ CREATE TABLE IF NOT EXISTS `payment_refunds` (
   INDEX `idx_refunds_operator`(`operator_id` ASC) USING BTREE,
   INDEX `idx_refunds_succeeded`(`status` ASC, `succeeded_at` ASC) USING BTREE,
   INDEX `idx_refunds_retry`(`status` ASC, `next_retry_at` ASC) USING BTREE,
+  INDEX `ix_pr_cashier_shift_status`(`cashier_shift_id` ASC, `status` ASC) USING BTREE,
   INDEX `fk_refund_order`(`order_id` ASC) USING BTREE,
   CONSTRAINT `fk_refund_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_refund_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_payment_refunds_cashier_shift_id` FOREIGN KEY (`cashier_shift_id`) REFERENCES `cashier_shifts` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
   CONSTRAINT `fk_refund_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '支付退款单表' ROW_FORMAT = Dynamic;
 -- ----------------------------
@@ -1012,6 +1018,7 @@ CREATE TABLE IF NOT EXISTS `payments` (
   `recharge_order_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '关联充值单 → recharge_orders.id；餐饮支付可空',
   `customer_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '付款顾客 → customers.id',
   `operator_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '收银操作员 → users.id',
+  `cashier_shift_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '收银所属班次 → cashier_shifts.id',
   `provider` varchar(20) NOT NULL COMMENT '支付渠道：WECHAT | ALIPAY | CASH | BALANCE | MOCK',
   `channel` varchar(30) NOT NULL COMMENT '细分渠道，如 miniprogram、native、h5、BALANCE',
   `amount` decimal(10, 2) NOT NULL COMMENT '支付金额（元）',
@@ -1032,11 +1039,13 @@ CREATE TABLE IF NOT EXISTS `payments` (
   INDEX `idx_payments_paid_at`(`paid_at` ASC) USING BTREE,
   INDEX `idx_payments_status_paid`(`status` ASC, `paid_at` ASC) USING BTREE,
   INDEX `idx_payments_operator`(`operator_id` ASC, `paid_at` ASC) USING BTREE,
+  INDEX `ix_payments_cashier_shift_status`(`cashier_shift_id` ASC, `status` ASC) USING BTREE,
   INDEX `fk_payments_customer`(`customer_id` ASC) USING BTREE,
   CONSTRAINT `fk_payments_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_payments_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_payments_recharge` FOREIGN KEY (`recharge_order_id`) REFERENCES `recharge_orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_payments_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_payments_cashier_shift_id` FOREIGN KEY (`cashier_shift_id`) REFERENCES `cashier_shifts` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
   CONSTRAINT `chk_payments_target` CHECK (
     (
       `order_id` is not null
@@ -1116,7 +1125,8 @@ CREATE TABLE IF NOT EXISTS `platform_store_bindings` (
 -- ----------------------------
 CREATE TABLE IF NOT EXISTS `point_ledger` (
   `id` bigint UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `customer_id` bigint UNSIGNED NOT NULL COMMENT '顾客 → customers.id',
+  `customer_id` bigint UNSIGNED NOT NULL COMMENT '顾客 → customers.id（当前资产归属）',
+  `origin_customer_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '原账户 → customers.id（历史积分余额快照来源；NULL=来源未知）',
   `order_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '关联订单 → orders.id',
   `refund_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '关联退款单 → payment_refunds.id',
   `delta` int NOT NULL COMMENT '积分变动（可正可负）',
@@ -1134,8 +1144,10 @@ CREATE TABLE IF NOT EXISTS `point_ledger` (
   UNIQUE INDEX `uk_pl_refund`(`refund_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_pl_earn_order`(`earn_order_id` ASC) USING BTREE,
   INDEX `idx_pl_customer_created`(`customer_id` ASC, `created_at` ASC) USING BTREE,
+  INDEX `ix_point_ledger_origin_customer_id`(`origin_customer_id` ASC) USING BTREE,
   INDEX `idx_pl_order`(`order_id` ASC) USING BTREE,
   CONSTRAINT `fk_pl_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_point_ledger_origin_customer` FOREIGN KEY (`origin_customer_id`) REFERENCES `customers` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
   CONSTRAINT `fk_pl_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_pl_refund` FOREIGN KEY (`refund_id`) REFERENCES `payment_refunds` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '会员积分流水' ROW_FORMAT = Dynamic;
@@ -1150,7 +1162,7 @@ CREATE TABLE IF NOT EXISTS `pos_refund_requests` (
   `amount` decimal(10, 2) NOT NULL COMMENT '申请退款金额（元）',
   `executed_amount` decimal(10, 2) NOT NULL DEFAULT 0.00 COMMENT '已成功执行退款合计（组合分摊）',
   `reason` varchar(255) NOT NULL COMMENT '申请原因',
-  `status` varchar(20) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/PROCESSING/REJECTED/CANCELLED/SUCCESS/FAILED',
+  `status` varchar(32) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/PROCESSING/RECONCILIATION_REQUIRED/REJECTED/CANCELLED/SUCCESS/FAILED',
   `requested_by` bigint UNSIGNED NULL DEFAULT NULL COMMENT '申请人（收银员；顾客自助申请时为 NULL）→ users.id',
   `reviewed_by` bigint UNSIGNED NULL DEFAULT NULL COMMENT '审批人 → users.id',
   `reviewed_at` datetime(3) NULL DEFAULT NULL COMMENT '审批时间',

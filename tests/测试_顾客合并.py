@@ -8,11 +8,13 @@ import pytest
 from sqlalchemy import select
 
 from app.models import (
+    BalanceLedger,
     CouponTemplate,
     Customer,
     CustomerAlipayAccount,
     CustomerCoupon,
     CustomerWechatAccount,
+    FaceProfile,
     MemberLevel,
     PointLedger,
 )
@@ -58,6 +60,8 @@ async def test_merge_moves_accounts_and_points(db_session):
         status=1,
         phone="13800009002",
         points=80,
+        balance_principal=Decimal("10.00"),
+        balance_gift=Decimal("5.00"),
         member_level_id=1,
     )
     db_session.add_all([target, source])
@@ -110,6 +114,20 @@ async def test_merge_moves_accounts_and_points(db_session):
     ).scalars().all()
     assert len(merge_rows) == 1
     assert int(merge_rows[0].delta) == 80
+    assert merge_rows[0].origin_customer_id == source.id
+
+    wallet_merge_rows = (
+        await db_session.execute(
+            select(BalanceLedger).where(
+                BalanceLedger.customer_id == target.id,
+                BalanceLedger.entry_type == "MERGE",
+            )
+        )
+    ).scalars().all()
+    assert len(wallet_merge_rows) == 1
+    assert wallet_merge_rows[0].origin_customer_id == source.id
+    assert wallet_merge_rows[0].delta_principal == Decimal("10.00")
+    assert wallet_merge_rows[0].delta_gift == Decimal("5.00")
 
     await db_session.refresh(target)
     await db_session.refresh(source)
@@ -216,3 +234,37 @@ async def test_merge_moves_all_coupons_including_same_template(db_session):
         ).scalar_one()
         assert row.customer_id == target.id
         assert row.status == "AVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_merge_revokes_and_erases_source_face_without_transferring_consent(db_session):
+    """账号合并不得把源顾客的人脸授权/embedding 转移给目标顾客。"""
+    target = Customer(id=991, customer_no="CU_FACE_TARGET", status=1, points=0)
+    source = Customer(id=992, customer_no="CU_FACE_SOURCE", status=1, points=0)
+    db_session.add_all([target, source])
+    await db_session.flush()
+
+    face = FaceProfile(
+        id=993,
+        customer_id=source.id,
+        feature_data=b"encrypted-face-embedding",
+        feature_version="v1",
+        consent_status="AUTHORIZED",
+        consent_at=datetime.now(_TZ),
+    )
+    db_session.add(face)
+    await db_session.flush()
+
+    stats = {"faces_revoked": 0}
+    with patch("app.services.face_service.face_embedding_cache.invalidate") as invalidate:
+        await CustomerMergeService._merge_faces(
+            db_session, source.id, target.id, stats
+        )
+        invalidate.assert_called_once()
+    await db_session.refresh(face)
+
+    assert face.customer_id == source.id
+    assert face.consent_status == "REVOKED"
+    assert face.revoked_at is not None
+    assert face.feature_data == b""
+    assert stats["faces_revoked"] == 1

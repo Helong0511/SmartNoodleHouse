@@ -183,6 +183,23 @@ POINT_ENTRY_TYPE_LABELS = {
     "EXPIRE": "过期清零",
 }
 
+def _point_ledger_snapshot_metadata(origin_customer_id: int | None, current_customer_id: int) -> dict:
+    """Explain the historical balance snapshot without exposing another customer's identity."""
+    if origin_customer_id is None:
+        return {
+            "is_merged_history": None,
+            "balance_after_label": "历史来源未知的积分余额快照",
+        }
+    if int(origin_customer_id) != int(current_customer_id):
+        return {
+            "is_merged_history": True,
+            "balance_after_label": "合并前账户历史积分余额快照",
+        }
+    return {
+        "is_merged_history": False,
+        "balance_after_label": "流水发生后积分余额",
+    }
+
 
 @router.get("/customers/me/points/exchange-options")
 async def get_my_exchange_options(
@@ -280,6 +297,7 @@ async def get_my_points_ledger(
             "id": r.id,
             "delta": r.delta,
             "balance_after": r.balance_after,
+            **_point_ledger_snapshot_metadata(r.origin_customer_id, int(customer.id)),
             "entry_type": r.entry_type,
             "entry_type_label": POINT_ENTRY_TYPE_LABELS.get(r.entry_type, r.entry_type),
             "order_id": r.order_id,

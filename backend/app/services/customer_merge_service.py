@@ -11,7 +11,7 @@ Merge policy
    行；否则改 customer_id 到目标。
 5. 偏好 UNIQUE(customer, category, option_code)：冲突保留更高 preference_score
    （同分保留目标，累加 order_count）。
-6. FaceProfile：全部挂到目标后，仅保留最新一份 AUTHORIZED，其余 REVOKED。
+6. FaceProfile：不跨主体转移；源账户授权撤销并清空 embedding，随后使本进程热缓存失效。
 7. Order / Payment 的 customer_id 改挂目标；PaymentRefund 无 customer_id 列故跳过。
 8. WelcomeLog / PointLedger 改挂目标；last_order_at 取两者较新。
 9. 储值：本金/赠送金并入目标，写 MERGE 流水；balance_ledger / recharge_orders 改挂目标。
@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -78,6 +78,34 @@ def _customer_snapshot(c: Customer) -> dict[str, Any]:
 
 class CustomerMergeService:
     @classmethod
+    async def _assert_store_wallet_ledger_scope(
+        cls, db: AsyncSession, *, source_customer_id: int, store_id: int
+    ) -> None:
+        """拒绝门店操作员迁移异店、总部或归属不明的储值流水。
+
+        BalanceLedger 的 NULL store_id 不能推断为本店；MERGE 流水还保存
+        全局余额快照，因此只有总部操作员可处理这类记录。
+        """
+        unscoped_or_foreign = (
+            await db.execute(
+                select(BalanceLedger.id)
+                .where(
+                    BalanceLedger.customer_id == int(source_customer_id),
+                    or_(
+                        BalanceLedger.store_id.is_(None),
+                        BalanceLedger.store_id != int(store_id),
+                    ),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if unscoped_or_foreign is not None:
+            raise AppException(
+                40301,
+                "源顾客存在总部或归属不明的储值流水，请由总部账号合并",
+            )
+
+    @classmethod
     async def merge(
         cls,
         db: AsyncSession,
@@ -122,6 +150,9 @@ class CustomerMergeService:
             ).scalar_one_or_none()
             if foreign_order or foreign_recharge:
                 raise AppException(40301, "源顾客在其他门店有订单或充值，请由总部账号合并")
+            await cls._assert_store_wallet_ledger_scope(
+                db, source_customer_id=int(source.id), store_id=sid
+            )
 
         before = {
             "target": _customer_snapshot(target),
@@ -174,7 +205,7 @@ class CustomerMergeService:
         await cls._reassign_simple(
             db, WelcomeLog, source.id, target.id, "welcome_logs", stats
         )
-        await cls._reassign_simple(
+        await cls._reassign_ledger(
             db, PointLedger, source.id, target.id, "point_ledgers", stats
         )
         await cls._merge_wallet(db, source, target, stats)
@@ -380,40 +411,37 @@ class CustomerMergeService:
     async def _merge_faces(
         cls, db: AsyncSession, source_id: int, target_id: int, stats: dict
     ) -> None:
-        await db.execute(
-            update(FaceProfile)
-            .where(FaceProfile.customer_id == source_id)
-            .values(customer_id=target_id)
-        )
-        await db.flush()
-        faces = list(
+        """账号合并不构成目标主体对源账户人脸信息的新单独同意。
+
+        因此不把 FaceProfile.customer_id 改挂到目标账户；源档案撤销并清空
+        embedding，仅保留无生物特征的撤销记录，避免后续识别把源人脸当作目标。
+        """
+        from app.core.response import now_local
+
+        rows = list(
             (
                 await db.execute(
                     select(FaceProfile)
-                    .where(
-                        FaceProfile.customer_id == target_id,
-                        FaceProfile.consent_status == "AUTHORIZED",
-                    )
-                    .order_by(
-                        FaceProfile.consent_at.desc(),
-                        FaceProfile.id.desc(),
-                    )
+                    .where(FaceProfile.customer_id == source_id)
+                    .with_for_update()
                 )
             ).scalars().all()
         )
-        if len(faces) <= 1:
-            return
-        keep = faces[0]
-        from app.core.response import now_local
-
         now = now_local()
-        for f in faces[1:]:
-            if f.id == keep.id:
-                continue
-            f.consent_status = "REVOKED"
-            f.revoked_at = now
-            stats["faces_revoked"] += 1
+        for face in rows:
+            if str(face.consent_status or "").upper() == "AUTHORIZED":
+                stats["faces_revoked"] += 1
+            face.consent_status = "REVOKED"
+            face.revoked_at = face.revoked_at or now
+            # feature_data is NOT NULL in the current schema; empty bytes are the
+            # durable erasure marker and are excluded by the recognition query.
+            face.feature_data = b""
         await db.flush()
+        # 让当前进程下一次读取强制全量刷新；多 worker 仍依赖数据库撤销状态，
+        # 识别查询只读取 AUTHORIZED 且 feature_data 非空的记录。
+        from app.services.face_service import face_embedding_cache
+
+        face_embedding_cache.invalidate()
 
     @classmethod
     async def _reassign_simple(
@@ -429,6 +457,30 @@ class CustomerMergeService:
             update(model).where(model.customer_id == source_id).values(customer_id=target_id)
         )
         stats[stat_key] = int(r.rowcount or 0)
+        await db.flush()
+
+    @classmethod
+    async def _reassign_ledger(
+        cls,
+        db: AsyncSession,
+        model,
+        source_id: int,
+        target_id: int,
+        stat_key: str,
+        stats: dict,
+    ) -> None:
+        """迁移流水当前归属，同时保留首次生成该余额快照的顾客身份。"""
+        result = await db.execute(
+            update(model)
+            .where(model.customer_id == int(source_id))
+            .values(
+                origin_customer_id=func.coalesce(
+                    model.origin_customer_id, model.customer_id
+                ),
+                customer_id=int(target_id),
+            )
+        )
+        stats[stat_key] = int(result.rowcount or 0)
         await db.flush()
 
     @classmethod
@@ -448,6 +500,7 @@ class CustomerMergeService:
             db.add(
                 BalanceLedger(
                     customer_id=target.id,
+                    origin_customer_id=source.id,
                     store_id=None,
                     entry_type="MERGE",
                     delta_principal=dp,
@@ -457,12 +510,9 @@ class CustomerMergeService:
                     remark=f"合并自顾客#{source.id}",
                 )
             )
-        moved_bl = await db.execute(
-            update(BalanceLedger)
-            .where(BalanceLedger.customer_id == source.id)
-            .values(customer_id=target.id)
+        await cls._reassign_ledger(
+            db, BalanceLedger, source.id, target.id, "balance_ledgers", stats
         )
-        stats["balance_ledgers"] = int(moved_bl.rowcount or 0)
         moved_ro = await db.execute(
             update(RechargeOrder)
             .where(RechargeOrder.customer_id == source.id)
@@ -533,6 +583,7 @@ class CustomerMergeService:
             db.add(
                 PointLedger(
                     customer_id=target.id,
+                    origin_customer_id=source.id,
                     order_id=None,
                     refund_id=None,
                     delta=add,

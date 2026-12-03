@@ -4,15 +4,33 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
 from app.core.response import ensure_local_aware, now_local, serialize_dt
-from app.models import CashierShift, DiningTable, Order, Payment, RechargeOrder, User
+from app.models import CashierShift, DiningTable, Order, Payment, PaymentRefund, RechargeOrder, User
 
 _PAID = "PAID"
+
+
+async def _aggregate_cash_refunds(
+    db: AsyncSession, *, cashier_shift_id: int, lock: bool = False
+) -> Decimal:
+    query = (
+        select(PaymentRefund)
+        .join(Payment, Payment.id == PaymentRefund.payment_id)
+        .where(
+            PaymentRefund.cashier_shift_id == int(cashier_shift_id),
+            Payment.provider == "CASH",
+            PaymentRefund.status == "SUCCESS",
+        )
+    )
+    if lock:
+        query = query.with_for_update()
+    rows = (await db.execute(query)).scalars().all()
+    return _money(sum((money(row.amount) for row in rows), Decimal("0.00")))
 
 
 def _money(v: Decimal | None) -> Decimal:
@@ -44,7 +62,57 @@ async def _aggregate_payments(
     since: datetime,
     until: datetime | None = None,
     store_id: int | None = None,
+    cashier_shift_id: int | None = None,
 ) -> dict[str, Decimal]:
+    if cashier_shift_id is not None:
+        # 交班必须使用 current read：先前的普通 SELECT 可能已建立 RR 快照，
+        # 普通聚合可能看不到 pending 查询之后刚提交的支付回调。
+        q = select(Payment).where(
+            Payment.status == _PAID,
+            or_(
+                Payment.cashier_shift_id == int(cashier_shift_id),
+                and_(
+                    Payment.cashier_shift_id.is_(None),
+                    Payment.paid_at >= since,
+                    Payment.paid_at < until if until is not None else True,
+                ),
+            ),
+        )
+        if operator_id is not None:
+            q = q.where(Payment.operator_id == int(operator_id))
+        if store_id is not None:
+            q = q.where(
+                or_(
+                    Payment.order_id.in_(
+                        select(Order.id).where(Order.store_id == int(store_id))
+                    ),
+                    Payment.recharge_order_id.in_(
+                        select(RechargeOrder.id).where(RechargeOrder.store_id == int(store_id))
+                    ),
+                )
+            )
+        payments = (await db.execute(q.with_for_update())).scalars().all()
+        totals = {"CASH": Decimal("0"), "WECHAT": Decimal("0"), "ALIPAY": Decimal("0")}
+        other = Decimal("0")
+        for payment in payments:
+            provider = (payment.provider or "").upper()
+            amount = _money(payment.amount)
+            if provider in totals:
+                totals[provider] += amount
+            else:
+                other += amount
+        cash = totals["CASH"]
+        wechat = totals["WECHAT"]
+        alipay = totals["ALIPAY"]
+        total_amount = cash + wechat + alipay + other
+        return {
+            "total_cash": cash,
+            "total_wechat": wechat,
+            "total_alipay": alipay,
+            "total_other": other,
+            "total_amount": total_amount,
+        }
+
     q = select(Payment.provider, func.coalesce(func.sum(Payment.amount), 0)).where(
         Payment.status == _PAID,
         Payment.paid_at >= since,
@@ -112,6 +180,22 @@ class PosShiftService:
         return shift
 
     @classmethod
+    async def require_open_shift_for_update(
+        cls,
+        db: AsyncSession,
+        operator_id: int,
+        *,
+        store_id: int | None = None,
+    ) -> CashierShift:
+        """收银交易入口锁定班次行，和交班互斥；锁保持到本事务提交。"""
+        shift = await cls.get_open_shift_for_update(db, operator_id)
+        if not shift:
+            raise AppException(40070, "请先开班后再收银")
+        if store_id is not None and int(shift.store_id) != int(store_id):
+            raise AppException(40071, "当前班次门店与订单门店不一致，请先交班后重新开班")
+        return shift
+
+    @classmethod
     async def get_open_shift_for_update(
         cls, db: AsyncSession, operator_id: int
     ) -> CashierShift | None:
@@ -162,6 +246,10 @@ class PosShiftService:
             since=ensure_local_aware(shift.opened_at),
             until=until,
             store_id=int(shift.store_id),
+            cashier_shift_id=int(shift.id),
+        )
+        stats["total_cash_refunds"] = await _aggregate_cash_refunds(
+            db, cashier_shift_id=int(shift.id), lock=True
         )
         shift.total_cash = stats["total_cash"]
         shift.total_wechat = stats["total_wechat"]
@@ -188,6 +276,86 @@ class PosShiftService:
             raise AppException(40414, "班次不存在")
         if locked.status != "OPEN":
             raise AppException(40014, "班次已交班")
+        pending_cash_refunds = (
+            await db.execute(
+                select(PaymentRefund.id)
+                .join(Payment, Payment.id == PaymentRefund.payment_id)
+                .join(Order, Order.id == PaymentRefund.order_id)
+                .where(
+                    or_(
+                        PaymentRefund.cashier_shift_id == int(locked.id),
+                        and_(
+                            PaymentRefund.cashier_shift_id.is_(None),
+                            Payment.provider == "CASH",
+                            Payment.channel == "POS",
+                            or_(
+                                PaymentRefund.operator_id == int(locked.operator_id),
+                                Payment.operator_id == int(locked.operator_id),
+                            ),
+                            PaymentRefund.created_at >= ensure_local_aware(locked.opened_at),
+                            Order.store_id == int(locked.store_id),
+                        ),
+                    ),
+                    PaymentRefund.status.in_(("PENDING", "PROCESSING", "UNKNOWN", "ABNORMAL")),
+                )
+                .with_for_update()
+            )
+        ).scalars().all()
+        if pending_cash_refunds:
+            raise AppException(40910, "仍有现金退款待确认，请完成处理后再交班", status_code=409)
+
+        unattributed_successful_cash_refunds = (
+            await db.execute(
+                select(PaymentRefund.id)
+                .join(Payment, Payment.id == PaymentRefund.payment_id)
+                .join(Order, Order.id == PaymentRefund.order_id)
+                .where(
+                    PaymentRefund.cashier_shift_id.is_(None),
+                    Payment.provider == "CASH",
+                    Payment.channel == "POS",
+                    or_(
+                        PaymentRefund.operator_id == int(locked.operator_id),
+                        Payment.operator_id == int(locked.operator_id),
+                    ),
+                    PaymentRefund.created_at >= ensure_local_aware(locked.opened_at),
+                    Order.store_id == int(locked.store_id),
+                    PaymentRefund.status == "SUCCESS",
+                )
+                .with_for_update()
+            )
+        ).scalars().all()
+        if unattributed_successful_cash_refunds:
+            raise AppException(
+                40911,
+                "存在未绑定收银班次的历史现金退款，需先核对归属后再交班",
+                status_code=409,
+            )
+
+        # 兼容迁移前尚未绑定班次的待支付单，避免升级窗口内迟到回调漏账。
+        pending = (
+            await db.execute(
+                select(Payment.id)
+                .where(
+                    Payment.status == "PENDING",
+                    Payment.provider.in_(("WECHAT", "ALIPAY")),
+                    or_(
+                        Payment.cashier_shift_id == int(locked.id),
+                        and_(
+                            Payment.cashier_shift_id.is_(None),
+                            Payment.operator_id == int(locked.operator_id),
+                            Payment.created_at >= ensure_local_aware(locked.opened_at),
+                        ),
+                    ),
+                )
+                .with_for_update()
+            )
+        ).scalars().all()
+        if pending:
+            raise AppException(
+                40909,
+                "仍有微信/支付宝支付待确认，请先查单或等待回调完成后再交班",
+                status_code=409,
+            )
         stats = await cls._fill_shift_totals(db, locked)
         locked.status = "CLOSED"
         locked.closed_at = now_local()
@@ -211,6 +379,10 @@ class PosShiftService:
                 "total_alipay": _money(shift.total_alipay),
                 "total_amount": _money(shift.total_amount),
             }
+        if "total_cash_refunds" not in stats:
+            stats["total_cash_refunds"] = await _aggregate_cash_refunds(
+                db, cashier_shift_id=int(shift.id), lock=False
+            )
         op = await db.get(User, shift.operator_id)
         return {
             "id": shift.id,
@@ -222,6 +394,10 @@ class PosShiftService:
             "opened_at": serialize_dt(shift.opened_at) if shift.opened_at else None,
             "closed_at": serialize_dt(shift.closed_at) if shift.closed_at else None,
             "total_cash": str(stats["total_cash"]),
+            "total_cash_refunds": str(stats["total_cash_refunds"]),
+            "expected_cash": str(
+                _money(shift.opening_float) + stats["total_cash"] - stats["total_cash_refunds"]
+            ),
             "total_wechat": str(stats["total_wechat"]),
             "total_alipay": str(stats["total_alipay"]),
             "total_amount": str(stats["total_amount"]),
@@ -246,16 +422,40 @@ class PosShiftService:
         shifts = list((await db.execute(q.order_by(CashierShift.opened_at))).scalars().all())
         items = [await cls.shift_payload(db, s) for s in shifts]
         sum_cash = sum(Decimal(i["total_cash"]) for i in items)
+        sum_cash_refunds = sum(Decimal(i["total_cash_refunds"]) for i in items)
         sum_wechat = sum(Decimal(i["total_wechat"]) for i in items)
         sum_alipay = sum(Decimal(i["total_alipay"]) for i in items)
         sum_total = sum(Decimal(i["total_amount"]) for i in items)
         sum_float = sum(Decimal(i["opening_float"]) for i in items)
+        unattributed_query = (
+            select(
+                func.count(PaymentRefund.id),
+                func.coalesce(func.sum(PaymentRefund.amount), 0),
+            )
+            .join(Payment, Payment.id == PaymentRefund.payment_id)
+            .join(Order, Order.id == PaymentRefund.order_id)
+            .where(
+                PaymentRefund.cashier_shift_id.is_(None),
+                Payment.provider == "CASH",
+                Payment.channel == "POS",
+                PaymentRefund.status == "SUCCESS",
+                PaymentRefund.succeeded_at >= start,
+                PaymentRefund.succeeded_at < end,
+            )
+        )
+        if store_id is not None:
+            unattributed_query = unattributed_query.where(Order.store_id == int(store_id))
+        unattributed_count, unattributed_amount = (await db.execute(unattributed_query)).one()
         return {
             "date": start.date().isoformat(),
             "store_id": store_id,
             "shift_count": len(items),
             "total_opening_float": str(_money(sum_float)),
             "total_cash": str(_money(sum_cash)),
+            "total_cash_refunds": str(_money(sum_cash_refunds)),
+            "unattributed_cash_refund_count": int(unattributed_count or 0),
+            "unattributed_cash_refunds": str(_money(Decimal(str(unattributed_amount or 0)))),
+            "expected_cash": str(_money(sum_float + sum_cash - sum_cash_refunds)),
             "total_wechat": str(_money(sum_wechat)),
             "total_alipay": str(_money(sum_alipay)),
             "total_amount": str(_money(sum_total)),
@@ -278,6 +478,44 @@ class PosShiftService:
             until=end,
             store_id=store_id,
         )
+        cash_refund_query = (
+            select(func.coalesce(func.sum(PaymentRefund.amount), 0))
+            .join(Payment, Payment.id == PaymentRefund.payment_id)
+            .join(CashierShift, CashierShift.id == PaymentRefund.cashier_shift_id)
+            .where(
+                CashierShift.operator_id == int(operator_id),
+                PaymentRefund.succeeded_at >= start,
+                PaymentRefund.succeeded_at < end,
+                Payment.provider == "CASH",
+                PaymentRefund.status == "SUCCESS",
+            )
+        )
+        if store_id is not None:
+            cash_refund_query = cash_refund_query.where(CashierShift.store_id == int(store_id))
+        cash_refunds = await db.scalar(cash_refund_query) or Decimal("0.00")
+        unattributed_query = (
+            select(
+                func.count(PaymentRefund.id),
+                func.coalesce(func.sum(PaymentRefund.amount), 0),
+            )
+            .join(Payment, Payment.id == PaymentRefund.payment_id)
+            .join(Order, Order.id == PaymentRefund.order_id)
+            .where(
+                PaymentRefund.cashier_shift_id.is_(None),
+                Payment.provider == "CASH",
+                Payment.channel == "POS",
+                PaymentRefund.status == "SUCCESS",
+                PaymentRefund.succeeded_at >= start,
+                PaymentRefund.succeeded_at < end,
+                or_(
+                    PaymentRefund.operator_id == int(operator_id),
+                    Payment.operator_id == int(operator_id),
+                ),
+            )
+        )
+        if store_id is not None:
+            unattributed_query = unattributed_query.where(Order.store_id == int(store_id))
+        unattributed_count, unattributed_amount = (await db.execute(unattributed_query)).one()
         return {
             "date": start.date().isoformat(),
             "operator_id": operator_id,
@@ -285,6 +523,9 @@ class PosShiftService:
             "shift_status": shift.status if shift else None,
             "shift_id": shift.id if shift else None,
             "total_cash": str(stats["total_cash"]),
+            "total_cash_refunds": str(_money(Decimal(str(cash_refunds)))),
+            "unattributed_cash_refund_count": int(unattributed_count or 0),
+            "unattributed_cash_refunds": str(_money(Decimal(str(unattributed_amount or 0)))),
             "total_wechat": str(stats["total_wechat"]),
             "total_alipay": str(stats["total_alipay"]),
             "total_amount": str(stats["total_amount"]),
@@ -310,8 +551,14 @@ class PosShiftService:
             .where(
                 Payment.operator_id == int(shift.operator_id),
                 Payment.status == _PAID,
-                Payment.paid_at >= since,
-                Payment.paid_at < until,
+                or_(
+                    Payment.cashier_shift_id == int(shift.id),
+                    and_(
+                        Payment.cashier_shift_id.is_(None),
+                        Payment.paid_at >= since,
+                        Payment.paid_at < until,
+                    ),
+                ),
             )
             .distinct()
         )
