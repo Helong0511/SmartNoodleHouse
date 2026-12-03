@@ -53,7 +53,10 @@
                   <div class="cust-sub">
                     <span v-if="row.customer_phone">{{ row.customer_phone }}</span>
                     <span v-else class="muted">无手机号</span>
-                    <span class="muted"> · #{{ row.customer_id }}</span>
+                    <span class="muted"> · 当前归属 #{{ row.customer_id }}</span>
+                  </div>
+                  <div v-if="row.origin_customer_id && row.origin_customer_id !== row.customer_id" class="cust-sub origin-customer">
+                    原账户：已合并顾客 #{{ row.origin_customer_id }}
                   </div>
                 </div>
               </div>
@@ -361,7 +364,10 @@ async function searchLedgerCustomers(q: string) {
   }
   ledgerCustomerSearching.value = true
   try {
-    ledgerCustomerOptions.value = await searchWalletCustomers(kw)
+    const res: any = await api.get('/wallet/customers/search', {
+      params: { keyword: kw, page_size: 20, include_merged: true },
+    })
+    ledgerCustomerOptions.value = res?.data?.items || []
   } catch {
     ledgerCustomerOptions.value = []
   } finally {
