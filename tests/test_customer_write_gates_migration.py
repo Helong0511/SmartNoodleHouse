@@ -127,3 +127,30 @@ def test_mysql_upgrade_retries_and_installs_exact_customer_triggers():
             assert "DELETE FROM customer_write_gates" in delete["ACTION_STATEMENT"]
     finally:
         engine.dispose()
+
+
+@pytest.mark.mysql
+def test_mysql_upgrade_rejects_conflicting_existing_trigger_definition():
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url or not url.startswith("mysql"):
+        pytest.skip("TEST_DATABASE_URL must point to the disposable MySQL CI schema")
+    engine = sa.create_engine(url.replace("mysql+aiomysql://", "mysql+pymysql://"))
+    trigger = "trg_customers_create_write_gate"
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
+            conn.exec_driver_sql(
+                f"CREATE TRIGGER {trigger} AFTER INSERT ON customers FOR EACH ROW "
+                "INSERT IGNORE INTO customer_write_gates (customer_id) VALUES (NEW.id + 0)"
+            )
+            try:
+                with pytest.raises(RuntimeError, match="differs from migration 0055"):
+                    _run(conn, "upgrade")
+            finally:
+                conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
+                conn.exec_driver_sql(
+                    f"CREATE TRIGGER {trigger} AFTER INSERT ON customers FOR EACH ROW "
+                    "INSERT IGNORE INTO customer_write_gates (customer_id) VALUES (NEW.id)"
+                )
+    finally:
+        engine.dispose()
