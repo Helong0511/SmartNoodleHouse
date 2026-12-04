@@ -215,3 +215,17 @@ def test_upgrade_rejects_incompatible_preexisting_gate_table():
                 _run(conn, "upgrade")
     finally:
         engine.dispose()
+
+
+@pytest.mark.mysql
+def test_mysql_upgrade_rejects_incompatible_gate_key_type():
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url or not url.startswith("mysql"):
+        pytest.skip("TEST_DATABASE_URL must point to the disposable MySQL CI schema")
+    with _isolated_mysql_engine(url) as engine:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE TABLE customer_write_gates (customer_id VARCHAR(32) NOT NULL PRIMARY KEY) ENGINE=InnoDB"
+            )
+            with pytest.raises(RuntimeError, match="non-null BIGINT"):
+                _run(conn, "upgrade")
