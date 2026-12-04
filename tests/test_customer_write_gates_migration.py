@@ -155,6 +155,32 @@ def test_mysql_upgrade_retries_and_installs_exact_customer_triggers():
             assert (delete["EVENT_OBJECT_TABLE"], delete["ACTION_TIMING"], delete["EVENT_MANIPULATION"]) == ("customers", "AFTER", "DELETE")
             assert "DELETE FROM customer_write_gates" in delete["ACTION_STATEMENT"]
 
+            # Exercise the triggers, not just their information_schema definitions.
+            conn.exec_driver_sql("INSERT INTO customers(id, name) VALUES (12, 'trigger-created')")
+            assert conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM customer_write_gates WHERE customer_id=12"
+            ).scalar_one() == 1
+            conn.exec_driver_sql("DELETE FROM customers WHERE id=11")
+            assert conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM customer_write_gates WHERE customer_id=11"
+            ).scalar_one() == 0
+
+            # MySQL DDL is independently committed; verify downgrade removes
+            # both triggers and the table, then a fresh upgrade recreates them.
+            _run(conn, "downgrade")
+            assert not sa.inspect(conn).has_table("customer_write_gates")
+            remaining = conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM information_schema.TRIGGERS "
+                "WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN "
+                "('trg_customers_create_write_gate', 'trg_customers_delete_write_gate')"
+            ).scalar_one()
+            assert remaining == 0
+            _run(conn, "upgrade")
+            assert sa.inspect(conn).has_table("customer_write_gates")
+            assert conn.exec_driver_sql(
+                "SELECT customer_id FROM customer_write_gates"
+            ).scalars().all() == [12]
+
 
 @pytest.mark.mysql
 def test_mysql_upgrade_rejects_conflicting_existing_trigger_definition():
