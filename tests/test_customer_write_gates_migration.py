@@ -1,0 +1,129 @@
+"""Regression tests for migration 0055 customer write-gate bootstrap."""
+from __future__ import annotations
+
+import importlib.util
+import os
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+
+MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "backend" / "alembic" / "versions" / "0055_customer_write_gates.py"
+)
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("migration_0055_customer_write_gates", MIGRATION_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _run(conn, operation: str) -> None:
+    migration = _load()
+    migration.op = Operations(MigrationContext.configure(conn))
+    getattr(migration, operation)()
+
+
+def _schema(conn) -> None:
+    conn.exec_driver_sql("CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR(80))")
+
+
+def test_upgrade_creates_gate_table_and_backfills_existing_customers_idempotently():
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as conn:
+            _schema(conn)
+            conn.exec_driver_sql("INSERT INTO customers(id, name) VALUES (1, 'a'), (2, 'b')")
+            _run(conn, "upgrade")
+            _run(conn, "upgrade")
+            assert conn.exec_driver_sql(
+                "SELECT customer_id FROM customer_write_gates ORDER BY customer_id"
+            ).scalars().all() == [1, 2]
+            assert sa.inspect(conn).get_pk_constraint("customer_write_gates")["constrained_columns"] == ["customer_id"]
+    finally:
+        engine.dispose()
+
+
+def test_upgrade_recovers_when_gate_table_was_created_before_interruption():
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as conn:
+            _schema(conn)
+            conn.exec_driver_sql("INSERT INTO customers(id, name) VALUES (7, 'existing')")
+            conn.exec_driver_sql(
+                "CREATE TABLE customer_write_gates (customer_id INTEGER PRIMARY KEY)"
+            )
+            conn.exec_driver_sql("INSERT INTO customer_write_gates(customer_id) VALUES (7)")
+            _run(conn, "upgrade")
+            assert conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM customer_write_gates WHERE customer_id=7"
+            ).scalar_one() == 1
+    finally:
+        engine.dispose()
+
+
+def test_upgrade_requires_customers_table_before_creating_gate_table():
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as conn:
+            with pytest.raises(RuntimeError, match="customers table is required"):
+                _run(conn, "upgrade")
+            assert not sa.inspect(conn).has_table("customer_write_gates")
+    finally:
+        engine.dispose()
+
+
+def test_downgrade_removes_gate_table_and_is_safe_when_repeated():
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as conn:
+            _schema(conn)
+            _run(conn, "upgrade")
+            _run(conn, "downgrade")
+            _run(conn, "downgrade")
+            assert not sa.inspect(conn).has_table("customer_write_gates")
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.mysql
+def test_mysql_upgrade_retries_and_installs_exact_customer_triggers():
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url or not url.startswith("mysql"):
+        pytest.skip("TEST_DATABASE_URL must point to the disposable MySQL CI schema")
+    engine = sa.create_engine(url.replace("mysql+aiomysql://", "mysql+pymysql://"))
+    try:
+        with engine.begin() as conn:
+            assert sa.inspect(conn).has_table("customers")
+            _run(conn, "upgrade")
+            _run(conn, "upgrade")
+            inspector = sa.inspect(conn)
+            assert inspector.has_table("customer_write_gates")
+            triggers = {
+                row["TRIGGER_NAME"]: row
+                for row in conn.execute(sa.text(
+                    "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, "
+                    "EVENT_MANIPULATION, ACTION_STATEMENT "
+                    "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() "
+                    "AND TRIGGER_NAME IN ('trg_customers_create_write_gate', "
+                    "'trg_customers_delete_write_gate')"
+                )).mappings()
+            }
+            assert set(triggers) == {
+                "trg_customers_create_write_gate",
+                "trg_customers_delete_write_gate",
+            }
+            create = triggers["trg_customers_create_write_gate"]
+            assert (create["EVENT_OBJECT_TABLE"], create["ACTION_TIMING"], create["EVENT_MANIPULATION"]) == ("customers", "AFTER", "INSERT")
+            assert "INSERT IGNORE INTO customer_write_gates" in create["ACTION_STATEMENT"]
+            delete = triggers["trg_customers_delete_write_gate"]
+            assert (delete["EVENT_OBJECT_TABLE"], delete["ACTION_TIMING"], delete["EVENT_MANIPULATION"]) == ("customers", "AFTER", "DELETE")
+            assert "DELETE FROM customer_write_gates" in delete["ACTION_STATEMENT"]
+    finally:
+        engine.dispose()
