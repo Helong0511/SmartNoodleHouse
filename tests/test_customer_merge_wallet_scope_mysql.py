@@ -65,6 +65,7 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
         )
         ledger = BalanceLedger(
             customer_id=source.id,
+            origin_customer_id=source.id,
             store_id=ledger_store_id,
             entry_type="RECHARGE",
             delta_principal=Decimal("10.00"),
@@ -108,6 +109,12 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
                 )
             ).scalar_one()
             assert persisted.customer_id == source_id
+            assert persisted.origin_customer_id == source_id
+            assert persisted.entry_type == "RECHARGE"
+            assert persisted.delta_principal == Decimal("10.00")
+            assert persisted.delta_gift == Decimal("0.00")
+            assert persisted.principal_after == Decimal("10.00")
+            assert persisted.gift_after == Decimal("0.00")
             persisted_points = (
                 await check.execute(
                     select(PointLedger).where(PointLedger.id == point_ledger_id)
@@ -116,6 +123,7 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
             assert persisted_points.customer_id == source_id
             assert persisted_points.origin_customer_id == source_id
             assert persisted_points.delta == 4
+            assert persisted_points.balance_after == 4
             assert persisted.store_id == {
                 "same": local_store_id,
                 "foreign": foreign_store_id,
@@ -137,6 +145,8 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
                 assert customers[target_id].points == 2
                 assert customers[source_id].balance_principal == Decimal("12.00")
                 assert customers[target_id].balance_principal == Decimal("5.00")
+                assert customers[source_id].balance_gift == Decimal("3.00")
+                assert customers[target_id].balance_gift == Decimal("1.00")
     finally:
         async with maker() as cleanup:
             await cleanup.execute(delete(BalanceLedger).where(BalanceLedger.id == ledger_id))
