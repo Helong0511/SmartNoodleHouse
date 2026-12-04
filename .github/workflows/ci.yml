@@ -329,6 +329,13 @@ jobs:
           # MYSQL_DATABASE pre-creates the schema using the server default collation;
           # CREATE DATABASE IF NOT EXISTS would not change that existing schema.
           mysql -h 127.0.0.1 -uroot -e "ALTER DATABASE smart_noodle_ci CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          # Use a dedicated remote CI identity for disposable migration schemas.
+          # The service container is ephemeral; production credentials are never involved.
+          mysql -h 127.0.0.1 -uroot <<'SQL'
+          CREATE USER 'ci_test'@'%' IDENTIFIED BY 'ci_test_password';
+          GRANT ALL PRIVILEGES ON *.* TO 'ci_test'@'%';
+          FLUSH PRIVILEGES;
+          SQL
       - name: Upgrade empty MySQL schema to latest Alembic revision
         working-directory: backend
         env:
@@ -402,7 +409,7 @@ jobs:
           PYTHONPATH: backend
           APP_ENV: development
           APP_DEBUG: "true"
-          TEST_DATABASE_URL: mysql+aiomysql://root:root@127.0.0.1:3306/smart_noodle_ci?charset=utf8mb4
+          TEST_DATABASE_URL: mysql+aiomysql://ci_test:ci_test_password@127.0.0.1:3306/smart_noodle_ci?charset=utf8mb4
           JWT_SECRET: "ci-test-jwt-secret-at-least-32-chars!!"
           FACE_ENCRYPTION_KEY: "ci-test-face-encryption-key-32b!!"
           ALLOW_PAYMENT_MOCK: "true"
