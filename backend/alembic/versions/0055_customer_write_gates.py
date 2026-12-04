@@ -89,6 +89,12 @@ def upgrade() -> None:
             "Existing customer_write_gates table must have customer_id as its sole primary key"
         )
     if conn.dialect.name == "mysql":
+        customer_id_column = next(
+            column for column in gate_inspector.get_columns("customer_write_gates")
+            if column["name"] == "customer_id"
+        )
+        if str(customer_id_column["type"]).upper() != "BIGINT" or customer_id_column["nullable"]:
+            raise RuntimeError("customer_write_gates.customer_id must be a non-null BIGINT")
         engine_name = (gate_inspector.get_table_options("customer_write_gates").get("mysql_engine") or "").lower()
         if engine_name != "innodb":
             raise RuntimeError("customer_write_gates must use InnoDB for transactional row locking")
