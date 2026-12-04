@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from sqlalchemy.engine import make_url
 
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
@@ -32,6 +35,30 @@ def _run(conn, operation: str) -> None:
 
 def _schema(conn) -> None:
     conn.exec_driver_sql("CREATE TABLE customers (id INTEGER PRIMARY KEY, name VARCHAR(80))")
+
+
+@contextmanager
+def _isolated_mysql_engine(url: str):
+    """Give each migration test a clean schema, independent of CI migration order."""
+    admin_engine = sa.create_engine(url.replace("mysql+aiomysql://", "mysql+pymysql://"))
+    database = f"customer_gate_test_{uuid.uuid4().hex}"
+    test_engine = None
+    try:
+        with admin_engine.begin() as conn:
+            conn.exec_driver_sql(f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+        test_url = make_url(str(admin_engine.url)).set(database=database)
+        test_engine = sa.create_engine(test_url)
+        with test_engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE TABLE customers (id BIGINT NOT NULL PRIMARY KEY, name VARCHAR(80)) ENGINE=InnoDB"
+            )
+        yield test_engine
+    finally:
+        if test_engine is not None:
+            test_engine.dispose()
+        with admin_engine.begin() as conn:
+            conn.exec_driver_sql(f"DROP DATABASE IF EXISTS `{database}`")
+        admin_engine.dispose()
 
 
 def test_upgrade_creates_gate_table_and_backfills_existing_customers_idempotently():
@@ -97,14 +124,16 @@ def test_mysql_upgrade_retries_and_installs_exact_customer_triggers():
     url = os.getenv("TEST_DATABASE_URL")
     if not url or not url.startswith("mysql"):
         pytest.skip("TEST_DATABASE_URL must point to the disposable MySQL CI schema")
-    engine = sa.create_engine(url.replace("mysql+aiomysql://", "mysql+pymysql://"))
-    try:
+    with _isolated_mysql_engine(url) as engine:
         with engine.begin() as conn:
-            assert sa.inspect(conn).has_table("customers")
+            conn.exec_driver_sql("INSERT INTO customers(id, name) VALUES (11, 'existing')")
             _run(conn, "upgrade")
             _run(conn, "upgrade")
             inspector = sa.inspect(conn)
             assert inspector.has_table("customer_write_gates")
+            assert conn.exec_driver_sql(
+                "SELECT customer_id FROM customer_write_gates"
+            ).scalars().all() == [11]
             triggers = {
                 row["TRIGGER_NAME"]: row
                 for row in conn.execute(sa.text(
@@ -125,8 +154,6 @@ def test_mysql_upgrade_retries_and_installs_exact_customer_triggers():
             delete = triggers["trg_customers_delete_write_gate"]
             assert (delete["EVENT_OBJECT_TABLE"], delete["ACTION_TIMING"], delete["EVENT_MANIPULATION"]) == ("customers", "AFTER", "DELETE")
             assert "DELETE FROM customer_write_gates" in delete["ACTION_STATEMENT"]
-    finally:
-        engine.dispose()
 
 
 @pytest.mark.mysql
@@ -134,26 +161,20 @@ def test_mysql_upgrade_rejects_conflicting_existing_trigger_definition():
     url = os.getenv("TEST_DATABASE_URL")
     if not url or not url.startswith("mysql"):
         pytest.skip("TEST_DATABASE_URL must point to the disposable MySQL CI schema")
-    engine = sa.create_engine(url.replace("mysql+aiomysql://", "mysql+pymysql://"))
     trigger = "trg_customers_create_write_gate"
-    try:
+    with _isolated_mysql_engine(url) as engine:
         with engine.begin() as conn:
-            conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
+            # Model a partially-applied migration: the gate table exists, but
+            # the same-named trigger has a definition that must fail closed.
+            conn.exec_driver_sql(
+                "CREATE TABLE customer_write_gates (customer_id BIGINT NOT NULL PRIMARY KEY) ENGINE=InnoDB"
+            )
             conn.exec_driver_sql(
                 f"CREATE TRIGGER {trigger} AFTER INSERT ON customers FOR EACH ROW "
                 "INSERT IGNORE INTO customer_write_gates (customer_id) VALUES (NEW.id + 0)"
             )
-            try:
-                with pytest.raises(RuntimeError, match="differs from migration 0055"):
-                    _run(conn, "upgrade")
-            finally:
-                conn.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
-                conn.exec_driver_sql(
-                    f"CREATE TRIGGER {trigger} AFTER INSERT ON customers FOR EACH ROW "
-                    "INSERT IGNORE INTO customer_write_gates (customer_id) VALUES (NEW.id)"
-                )
-    finally:
-        engine.dispose()
+            with pytest.raises(RuntimeError, match="differs from migration 0055"):
+                _run(conn, "upgrade")
 
 
 def test_upgrade_rejects_incompatible_preexisting_gate_table():
