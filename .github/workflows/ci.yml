@@ -338,7 +338,10 @@ jobs:
           ALTER USER 'ci_test'@'172.18.0.1' IDENTIFIED WITH caching_sha2_password BY 'ci_test_password';
           GRANT ALL PRIVILEGES ON *.* TO 'ci_test'@'%';
           GRANT ALL PRIVILEGES ON *.* TO 'ci_test'@'172.18.0.1';
+          ALTER USER 'ci_test'@'%' IDENTIFIED BY 'ci_test_password';
+          ALTER USER 'ci_test'@'172.18.0.1' IDENTIFIED BY 'ci_test_password';
           FLUSH PRIVILEGES;
+          mysql -h 127.0.0.1 -uci_test -pci_test_password -e "SELECT CURRENT_USER(), 1";
           SELECT User, Host, plugin FROM mysql.user WHERE User = 'ci_test';
           SQL
       - name: Upgrade empty MySQL schema to latest Alembic revision
