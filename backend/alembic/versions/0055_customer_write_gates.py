@@ -80,6 +80,19 @@ def upgrade() -> None:
             mysql_collate="utf8mb4_unicode_ci",
         )
 
+    # Refuse to reuse a same-named but structurally incompatible partial artifact.
+    gate_inspector = sa.inspect(conn)
+    gate_columns = {column["name"] for column in gate_inspector.get_columns("customer_write_gates")}
+    gate_pk = gate_inspector.get_pk_constraint("customer_write_gates").get("constrained_columns") or []
+    if "customer_id" not in gate_columns or gate_pk != ["customer_id"]:
+        raise RuntimeError(
+            "Existing customer_write_gates table must have customer_id as its sole primary key"
+        )
+    if conn.dialect.name == "mysql":
+        engine_name = (gate_inspector.get_table_options("customer_write_gates").get("mysql_engine") or "").lower()
+        if engine_name != "innodb":
+            raise RuntimeError("customer_write_gates must use InnoDB for transactional row locking")
+
     # MySQL commits trigger DDL independently from Alembic's transaction.
     # Each trigger is independently retryable after a partial migration.
     if conn.dialect.name == "mysql":
