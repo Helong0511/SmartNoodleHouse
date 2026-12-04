@@ -154,3 +154,17 @@ def test_mysql_upgrade_rejects_conflicting_existing_trigger_definition():
                 )
     finally:
         engine.dispose()
+
+
+def test_upgrade_rejects_incompatible_preexisting_gate_table():
+    engine = sa.create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as conn:
+            _schema(conn)
+            conn.exec_driver_sql(
+                "CREATE TABLE customer_write_gates (id INTEGER PRIMARY KEY, customer_id INTEGER)"
+            )
+            with pytest.raises(RuntimeError, match="sole primary key"):
+                _run(conn, "upgrade")
+    finally:
+        engine.dispose()
