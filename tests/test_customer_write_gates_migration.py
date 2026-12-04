@@ -11,7 +11,6 @@ import pytest
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy.engine import make_url
 
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
@@ -46,7 +45,8 @@ def _isolated_mysql_engine(url: str):
     try:
         with admin_engine.begin() as conn:
             conn.exec_driver_sql(f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
-        test_url = make_url(str(admin_engine.url)).set(database=database)
+        # Keep the URL object intact: str(URL) masks the password as '***'.
+        test_url = admin_engine.url.set(database=database)
         test_engine = sa.create_engine(test_url)
         with test_engine.begin() as conn:
             conn.exec_driver_sql(
