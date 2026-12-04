@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.exceptions import AppException
-from app.models import BalanceLedger, Customer, Store
+from app.models import BalanceLedger, Customer, PointLedger, Store
 from app.services.customer_merge_service import CustomerMergeService
 
 
@@ -56,6 +56,13 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
             "foreign": foreign_store.id,
             "null": None,
         }[ledger_store_kind]
+        point_ledger = PointLedger(
+            customer_id=source.id,
+            origin_customer_id=source.id,
+            delta=4,
+            balance_after=4,
+            entry_type="EARN",
+        )
         ledger = BalanceLedger(
             customer_id=source.id,
             store_id=ledger_store_id,
@@ -66,13 +73,14 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
             gift_after=Decimal("0.00"),
             biz_no=f"CM-BIZ-{suffix[:24]}",
         )
-        setup.add(ledger)
+        setup.add_all([ledger, point_ledger])
         await setup.commit()
         source_id = source.id
         target_id = target.id
         local_store_id = local_store.id
         foreign_store_id = foreign_store.id
         ledger_id = ledger.id
+        point_ledger_id = point_ledger.id
 
     try:
         async with maker() as check:
@@ -100,6 +108,14 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
                 )
             ).scalar_one()
             assert persisted.customer_id == source_id
+            persisted_points = (
+                await check.execute(
+                    select(PointLedger).where(PointLedger.id == point_ledger_id)
+                )
+            ).scalar_one()
+            assert persisted_points.customer_id == source_id
+            assert persisted_points.origin_customer_id == source_id
+            assert persisted_points.delta == 4
             assert persisted.store_id == {
                 "same": local_store_id,
                 "foreign": foreign_store_id,
@@ -124,6 +140,7 @@ async def test_store_merge_wallet_ledger_scope_uses_real_mysql_rows(
     finally:
         async with maker() as cleanup:
             await cleanup.execute(delete(BalanceLedger).where(BalanceLedger.id == ledger_id))
+            await cleanup.execute(delete(PointLedger).where(PointLedger.id == point_ledger_id))
             await cleanup.execute(delete(Customer).where(Customer.id.in_([source_id, target_id])))
             await cleanup.execute(delete(Store).where(Store.id.in_([local_store_id, foreign_store_id])))
             await cleanup.commit()
