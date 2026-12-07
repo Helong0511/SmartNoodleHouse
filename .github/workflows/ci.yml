@@ -293,6 +293,7 @@ jobs:
         image: mysql:8.0
         env:
           MYSQL_ROOT_PASSWORD: root
+          MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: smart_noodle_ci
         ports:
           - 3306:3306
@@ -328,6 +329,23 @@ jobs:
           # MYSQL_DATABASE pre-creates the schema using the server default collation;
           # CREATE DATABASE IF NOT EXISTS would not change that existing schema.
           mysql -h 127.0.0.1 -uroot -e "ALTER DATABASE smart_noodle_ci CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+          # Use a dedicated remote CI identity for disposable migration schemas.
+          # The service container is ephemeral; production credentials are never involved.
+          mysql -h 127.0.0.1 -uroot <<'SQL'
+          CREATE USER IF NOT EXISTS 'ci_test'@'%' IDENTIFIED WITH caching_sha2_password BY 'ci_test_password';
+          ALTER USER 'ci_test'@'%' IDENTIFIED WITH caching_sha2_password BY 'ci_test_password';
+          CREATE USER IF NOT EXISTS 'ci_test'@'172.18.0.1' IDENTIFIED WITH caching_sha2_password BY 'ci_test_password';
+          ALTER USER 'ci_test'@'172.18.0.1' IDENTIFIED WITH caching_sha2_password BY 'ci_test_password';
+          GRANT ALL PRIVILEGES ON *.* TO 'ci_test'@'%';
+          GRANT ALL PRIVILEGES ON *.* TO 'ci_test'@'172.18.0.1';
+          ALTER USER 'ci_test'@'%' IDENTIFIED BY 'ci_test_password';
+          ALTER USER 'ci_test'@'172.18.0.1' IDENTIFIED BY 'ci_test_password';
+          FLUSH PRIVILEGES;
+          SQL
+          # Run client smoke checks after the SQL heredoc has closed; keeping
+          # shell commands inside the heredoc makes MySQL parse them as SQL.
+          mysql -h 127.0.0.1 -uci_test -pci_test_password -e "SELECT CURRENT_USER(), 1"
+          mysql -h 127.0.0.1 -uroot -e "SELECT User, Host, plugin FROM mysql.user WHERE User = 'ci_test'"
       - name: Upgrade empty MySQL schema to latest Alembic revision
         working-directory: backend
         env:
@@ -401,7 +419,7 @@ jobs:
           PYTHONPATH: backend
           APP_ENV: development
           APP_DEBUG: "true"
-          TEST_DATABASE_URL: mysql+aiomysql://root:root@127.0.0.1:3306/smart_noodle_ci?charset=utf8mb4
+          TEST_DATABASE_URL: mysql+aiomysql://ci_test:ci_test_password@127.0.0.1:3306/smart_noodle_ci?charset=utf8mb4
           JWT_SECRET: "ci-test-jwt-secret-at-least-32-chars!!"
           FACE_ENCRYPTION_KEY: "ci-test-face-encryption-key-32b!!"
           ALLOW_PAYMENT_MOCK: "true"
@@ -415,6 +433,9 @@ jobs:
             tests/test_wallet_refund_mysql_concurrency.py \
             tests/test_points_refund_mysql_concurrency.py \
             tests/test_recharge_idempotency_mysql_concurrency.py \
+            tests/test_customer_merge_wallet_scope_mysql.py \
+            tests/test_customer_merge_mysql_concurrency.py \
+            tests/test_customer_write_gates_migration.py \
             tests/test_reconcile_store_scope.py tests/测试_营收统计.py
   frontend-build:
     runs-on: ubuntu-latest

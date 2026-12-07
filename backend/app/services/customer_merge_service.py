@@ -123,28 +123,37 @@ class CustomerMergeService:
         # 按 id 升序加锁，避免死锁
         ids = sorted([int(target_customer_id), int(source_customer_id)])
         locked = (
-            await db.execute(select(Customer).where(Customer.id.in_(ids)).with_for_update())
+            await db.execute(select(Customer).where(Customer.id.in_(ids)).order_by(Customer.id).with_for_update())
         ).scalars().all()
         by_id = {int(c.id): c for c in locked}
         target = by_id.get(int(target_customer_id))
         source = by_id.get(int(source_customer_id))
         if not target or not source:
             raise AppException(40461, "顾客不存在", status_code=404)
+        if int(target.status or 0) == 0:
+            raise AppException(40063, "目标顾客已禁用/已合并，不能作为合并目标")
         if int(source.status or 0) == 0:
             raise AppException(40062, "源顾客已禁用/已合并")
         if actor_store_id is not None:
             sid = int(actor_store_id)
+            # NULL ownership is unscoped, not implicitly local to the operator's store.
             foreign_order = (
                 await db.execute(
                     select(Order.id)
-                    .where(Order.customer_id == source.id, Order.store_id != sid)
+                    .where(
+                        Order.customer_id == source.id,
+                        or_(Order.store_id.is_(None), Order.store_id != sid),
+                    )
                     .limit(1)
                 )
             ).scalar_one_or_none()
             foreign_recharge = (
                 await db.execute(
                     select(RechargeOrder.id)
-                    .where(RechargeOrder.customer_id == source.id, RechargeOrder.store_id != sid)
+                    .where(
+                        RechargeOrder.customer_id == source.id,
+                        or_(RechargeOrder.store_id.is_(None), RechargeOrder.store_id != sid),
+                    )
                     .limit(1)
                 )
             ).scalar_one_or_none()

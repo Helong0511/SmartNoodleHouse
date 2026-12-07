@@ -22,6 +22,34 @@ from app.services.store_scope import assert_store_access, require_bound_store
 router = APIRouter(prefix="/wallet", tags=["储值"])
 
 
+def _ledger_customer_filter(customer_id: int):
+    """Match both current ownership and preserved original-customer attribution."""
+    cid = int(customer_id)
+    return or_(BalanceLedger.customer_id == cid, BalanceLedger.origin_customer_id == cid)
+
+def _wallet_customer_search_item(customer: Customer, *, merged_source: bool = False) -> dict:
+    """Serialize merged sources as opaque references; never return their personal data."""
+    if merged_source:
+        return {
+            "id": int(customer.id),
+            "customer_no": customer.customer_no,
+            "display_name": f"已合并顾客 #{int(customer.id)}",
+            "nickname": None,
+            "phone": None,
+            "avatar_url": None,
+        }
+    return {
+        "id": customer.id,
+        "customer_no": customer.customer_no,
+        **CustomerService.identity_name_payload(customer),
+        "phone": customer.phone,
+        "avatar_url": customer.avatar_url,
+        **BalanceService.snapshot(customer),
+    }
+
+
+
+
 class PackageCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     pay_amount: Decimal = Field(..., gt=0)
@@ -352,15 +380,19 @@ async def admin_ledger(
     elif user.role.code != "SUPER_ADMIN":
         raise AppException(40301, "账号未绑定门店")
     if customer_id:
-        filters.append(BalanceLedger.customer_id == int(customer_id))
+        filters.append(_ledger_customer_filter(customer_id))
     if entry_type and entry_type.strip():
         filters.append(BalanceLedger.entry_type == entry_type.strip().upper())
     kw = (keyword or "").strip()
     if kw:
         cond = CustomerService.keyword_condition(kw)
         if cond is not None:
+            matched_customer_ids = select(Customer.id).where(cond)
             filters.append(
-                BalanceLedger.customer_id.in_(select(Customer.id).where(cond))
+                or_(
+                    BalanceLedger.customer_id.in_(matched_customer_ids),
+                    BalanceLedger.origin_customer_id.in_(matched_customer_ids),
+                )
             )
     count_q = select(func.count()).select_from(BalanceLedger)
     list_q = select(BalanceLedger)
@@ -376,11 +408,13 @@ async def admin_ledger(
         ).scalars()
     )
     cust_ids = list({r.customer_id for r in rows if r.customer_id})
+    origin_cust_ids = list({r.origin_customer_id for r in rows if r.origin_customer_id})
+    lookup_customer_ids = list(set(cust_ids) | set(origin_cust_ids))
     cust_map: dict[int, Customer] = {}
-    if cust_ids:
+    if lookup_customer_ids:
         cust_map = {
             c.id: c
-            for c in (await db.execute(select(Customer).where(Customer.id.in_(cust_ids)))).scalars().all()
+            for c in (await db.execute(select(Customer).where(Customer.id.in_(lookup_customer_ids)))).scalars().all()
         }
     order_ids = list({r.order_id for r in rows if r.order_id})
     order_no_map: dict[int, str] = {}
@@ -439,6 +473,9 @@ async def admin_ledger(
                 **CustomerService.staff_customer_name_fields(cust),
                 "customer_phone": cust.phone if cust else None,
                 "customer_avatar_url": cust.avatar_url if cust else None,
+                # Source identity is intentionally limited to an internal ID; do not expose
+                # the merged account's phone, avatar, or display name in ledger history.
+                "origin_customer_id": int(r.origin_customer_id) if r.origin_customer_id else None,
                 "store_id": r.store_id,
                 "order_id": r.order_id,
                 "order_no": order_no,
@@ -480,21 +517,36 @@ async def search_customers_for_wallet(
     user: CurrentUser,
     keyword: str = Query(..., min_length=1, max_length=100, description="昵称/手机/顾客编号"),
     page_size: int = 20,
+    include_merged: bool = False,
 ):
-    """调账/流水筛选：按门店隔离搜索顾客。超管可搜全库。"""
+    """调账/流水筛选：按门店隔离搜索顾客；历史流水可选检索合并源账户。"""
     store_id = require_bound_store(user, None)
+    limit = min(max(1, int(page_size)), 50)
     rows, _total = await CustomerService.search_active_customers(
-        db, keyword, page=1, page_size=page_size, store_id=store_id
+        db, keyword, page=1, page_size=limit, store_id=store_id
     )
+    merged_rows: list[Customer] = []
+    if include_merged:
+        cond = CustomerService.keyword_condition(keyword)
+        merged_q = (
+            select(Customer)
+            .join(BalanceLedger, BalanceLedger.origin_customer_id == Customer.id)
+            .where(Customer.status == 0, cond)
+            .distinct()
+            .order_by(Customer.id.desc())
+            .limit(limit)
+        )
+        if store_id is not None:
+            merged_q = merged_q.where(BalanceLedger.store_id == int(store_id))
+        merged_rows = list((await db.execute(merged_q)).scalars().all())
+        seen = {int(c.id) for c in rows}
+        for customer in merged_rows:
+            if int(customer.id) not in seen and len(rows) < limit:
+                rows.append(customer)
+                seen.add(int(customer.id))
+    merged_source_ids = {int(c.id) for c in merged_rows}
     items = [
-        {
-            "id": c.id,
-            "customer_no": c.customer_no,
-            **CustomerService.identity_name_payload(c),
-            "phone": c.phone,
-            "avatar_url": c.avatar_url,
-            **BalanceService.snapshot(c),
-        }
+        _wallet_customer_search_item(c, merged_source=int(c.id) in merged_source_ids)
         for c in rows
     ]
     return success({"items": items}, request=request)
