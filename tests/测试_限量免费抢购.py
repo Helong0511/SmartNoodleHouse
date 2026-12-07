@@ -46,6 +46,7 @@ from app.models import (
     Store,
 )
 from app.services.flash_sale_service import FlashSaleService
+from app.services.flash_sale_admin_service import FlashSaleAdminService
 from app.services.marketing_service import MarketingService
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "sqlite+aiosqlite:///:memory:")
@@ -1301,3 +1302,94 @@ async def test_mysql_same_client_request_concurrent_single_claim(mysql_engine):
     remaining, claims = await _mysql_state(Session, seed)
     assert claims == 1
     assert remaining == 4
+
+
+@pytest.mark.asyncio
+async def test_expire_stale_marks_overdue_claimed_only(db_session):
+    """定时任务只把超时仍 CLAIMED 的资格置 EXPIRED；未到期与已核销不动。"""
+    seed = await _seed(db_session)
+    now = naive_local_now()
+    overdue = FlashSaleClaim(
+        campaign_id=seed["campaign_id"],
+        store_id=seed["store_a_id"],
+        customer_id=seed["customer_id"],
+        unit_no=1,
+        claim_no="FS-EXPIRED-1",
+        status="CLAIMED",
+        claimed_at=now - timedelta(minutes=60),
+        expires_at=now - timedelta(minutes=1),
+    )
+    future = FlashSaleClaim(
+        campaign_id=seed["campaign_id"],
+        store_id=seed["store_a_id"],
+        customer_id=seed["customer_id"],
+        unit_no=2,
+        claim_no="FS-FUTURE-1",
+        status="CLAIMED",
+        claimed_at=now,
+        expires_at=now + timedelta(minutes=10),
+    )
+    used = FlashSaleClaim(
+        campaign_id=seed["campaign_id"],
+        store_id=seed["store_a_id"],
+        customer_id=seed["customer_id"],
+        unit_no=3,
+        claim_no="FS-USED-1",
+        status="USED",
+        claimed_at=now - timedelta(minutes=60),
+        expires_at=now - timedelta(minutes=1),
+    )
+    db_session.add_all([overdue, future, used])
+    await db_session.commit()
+
+    changed = await FlashSaleService.expire_stale(db_session)
+    await db_session.commit()
+    assert changed == 1
+    await db_session.refresh(overdue)
+    await db_session.refresh(future)
+    await db_session.refresh(used)
+    assert overdue.status == "EXPIRED"
+    assert future.status == "CLAIMED"
+    assert used.status == "USED"
+    # 幂等：再跑一次不再产生变更
+    assert await FlashSaleService.expire_stale(db_session) == 0
+
+    # 模拟定时任务尚未执行的窗口：新增一条已超时但仍为 CLAIMED 的资格
+    stale = FlashSaleClaim(
+        campaign_id=seed["campaign_id"],
+        store_id=seed["store_a_id"],
+        customer_id=seed["customer_id"],
+        unit_no=4,
+        claim_no="FS-STALE-1",
+        status="CLAIMED",
+        claimed_at=now - timedelta(minutes=60),
+        expires_at=now - timedelta(minutes=2),
+    )
+    db_session.add(stale)
+    await db_session.commit()
+
+    items, total = await FlashSaleAdminService.list_claims(
+        db_session,
+        store_id=None,
+        campaign_id=seed["campaign_id"],
+        status="EXPIRED",
+        keyword=None,
+        page=1,
+        page_size=50,
+    )
+    assert total == 2
+    by_no = {it["claim_no"]: it["status"] for it in items}
+    assert by_no["FS-EXPIRED-1"] == "EXPIRED"
+    assert by_no["FS-STALE-1"] == "EXPIRED"
+
+    items, total = await FlashSaleAdminService.list_claims(
+        db_session,
+        store_id=None,
+        campaign_id=seed["campaign_id"],
+        status="CLAIMED",
+        keyword=None,
+        page=1,
+        page_size=50,
+    )
+    assert total == 1
+    assert [it["claim_no"] for it in items] == ["FS-FUTURE-1"]
