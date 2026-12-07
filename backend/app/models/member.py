@@ -64,6 +64,8 @@ class CustomerCoupon(Base):
     __table_args__ = (
         Index("ix_cc_customer_expires_status", "customer_id", "expires_at", "status"),
         Index("ix_cc_customer_template", "customer_id", "template_id"),
+        # 定时任务按 status+expires_at 全局扫过期券，需与客户维度的索引分开
+        Index("ix_cc_status_expires", "status", "expires_at"),
     )
     # 同模板可持有多张（满减/折扣/代金券均由业务按张核销）
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

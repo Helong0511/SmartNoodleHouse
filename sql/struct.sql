@@ -298,6 +298,7 @@ CREATE TABLE IF NOT EXISTS `customer_coupons` (
   INDEX `idx_cc_customer_template`(`customer_id` ASC, `template_id` ASC) USING BTREE,
   INDEX `idx_cc_issued_store`(`issued_at_store_id` ASC) USING BTREE,
   INDEX `idx_cc_issued_by`(`issued_by_user_id` ASC) USING BTREE,
+  INDEX `ix_cc_status_expires`(`status` ASC, `expires_at` ASC) USING BTREE,
   INDEX `fk_cc_template`(`template_id` ASC) USING BTREE,
   CONSTRAINT `fk_cc_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_cc_issued_store` FOREIGN KEY (`issued_at_store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,

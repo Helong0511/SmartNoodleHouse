@@ -130,6 +130,13 @@ TASK_CATALOG: list[dict] = [
         "default_schedule": {"type": "interval", "unit": "minutes", "every": 15},
     },
     {
+        "id": "expire_customer_coupons",
+        "title": "优惠券/代金券到期作废",
+        "category": "营销",
+        "description": "将 expires_at 已过的 AVAILABLE 优惠券与代金券批量置为 EXPIRED（不动下单预占的 RESERVED）。",
+        "default_schedule": {"type": "interval", "unit": "minutes", "every": 5},
+    },
+    {
         "id": "archive_old_orders",
         "title": "历史订单冷库快照",
         "category": "归档",
@@ -690,6 +697,24 @@ def register_tasks(scheduler) -> None:
                 if n:
                     await db.commit()
                     logger.info("Role delegations expired: %s", n)
+
+    @scheduler.scheduled_job(
+        "interval",
+        minutes=5,
+        id="expire_customer_coupons",
+        name="优惠券/代金券到期作废",
+    )
+    @_leader_job
+    async def expire_customer_coupons():
+        from app.services.coupon_service import CouponService
+        from app.services.scheduler_admin import exclusive_scheduler_job
+
+        async with exclusive_scheduler_job("expire_customer_coupons", ttl=240):
+            async with AsyncSessionLocal() as db:
+                n = await CouponService.expire_stale(db)
+                if n:
+                    await db.commit()
+                    logger.info("Customer coupons expired: %s", n)
 
     @scheduler.scheduled_job(
         "cron",
