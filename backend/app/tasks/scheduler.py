@@ -134,7 +134,8 @@ TASK_CATALOG: list[dict] = [
         "title": "优惠券/代金券到期作废",
         "category": "营销",
         "description": "将 expires_at 已过的 AVAILABLE 优惠券与代金券批量置为 EXPIRED（不动下单预占的 RESERVED）。",
-        "default_schedule": {"type": "interval", "unit": "minutes", "every": 5},
+        # 券的 expires_at 精确到秒，按分钟扫描即可保证落库状态最多滞后 1 分钟
+        "default_schedule": {"type": "interval", "unit": "minutes", "every": 1},
     },
     {
         "id": "archive_old_orders",
@@ -700,7 +701,7 @@ def register_tasks(scheduler) -> None:
 
     @scheduler.scheduled_job(
         "interval",
-        minutes=5,
+        minutes=1,
         id="expire_customer_coupons",
         name="优惠券/代金券到期作废",
     )
