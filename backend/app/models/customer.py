@@ -18,6 +18,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    CheckConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -26,6 +27,9 @@ from app.models.base import TimestampMixin
 
 class Customer(Base, TimestampMixin):
     __tablename__ = "customers"
+    __table_args__ = (
+        CheckConstraint("balance_principal >= 0 AND balance_gift >= 0 AND points >= 0", name="chk_cust_balance_nonneg"),
+    )
     id: Mapped[int] = mapped_column(
         BigInteger().with_variant(Integer, "sqlite"),
         primary_key=True,
@@ -112,6 +116,7 @@ class TableParty(Base, TimestampMixin):
     __tablename__ = "table_parties"
     __table_args__ = (
         Index("ix_tp_store_table_status", "store_id", "table_id", "status"),
+        CheckConstraint("revision >= 1", name="chk_tp_revision"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     store_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("stores.id"))
@@ -137,6 +142,9 @@ class TablePartyMember(Base, TimestampMixin):
 
 class SharedCartItem(Base, TimestampMixin):
     __tablename__ = "shared_cart_items"
+    __table_args__ = (
+        CheckConstraint("quantity >= 1", name="chk_sci_qty_pos"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     party_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("table_parties.id", ondelete="CASCADE"), index=True)
     added_by_customer_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("customers.id"), index=True)
@@ -182,7 +190,7 @@ class CustomerAlipayAccount(Base, TimestampMixin):
     avatar_url: Mapped[str | None] = mapped_column(String(500))
 
 
-class CustomerPreference(Base):
+class CustomerPreference(Base, TimestampMixin):
     __tablename__ = "customer_preferences"
     __table_args__ = (
         UniqueConstraint("customer_id", "category", "option_code"),
@@ -197,7 +205,6 @@ class CustomerPreference(Base):
     preference_score: Mapped[Decimal] = mapped_column(Numeric(5, 4), default=Decimal("0.0000"))
     order_count: Mapped[int] = mapped_column(Integer, default=0)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class CustomerFavoriteProduct(Base, TimestampMixin):
@@ -284,6 +291,7 @@ class QueueTicket(Base, TimestampMixin):
         UniqueConstraint("store_id", "issue_date", "number", name="uq_queue_store_date_number"),
         Index("ix_queue_store_status", "store_id", "status"),
         Index("ix_queue_customer", "customer_id", "issue_date"),
+        CheckConstraint("number >= 1 AND people_count >= 1", name="chk_qt_positive"),
     )
     id: Mapped[int] = mapped_column(
         BigInteger().with_variant(Integer, "sqlite"),

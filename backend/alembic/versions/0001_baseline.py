@@ -1,5 +1,11 @@
 """baseline: 从 sql/struct.sql 的 CANONICAL SCHEMA 段构建完整 schema
 
+CANONICAL 段是唯一结构真源：93 张表及其列、主键、唯一约束、外键、
+CHECK、生成列、索引全部定义在这里。0040/0041 抢购表的旧版无外键
+DDL 已从 struct.sql 尾部移除（曾是永不执行的死代码）；存量库由
+0057 迁移补齐那 11 个外键。0055 曾创建的 customer_write_gates 表
+与 2 个触发器运行时零接线，已由 0057 下线，因此不在真源内。
+
 Revision ID: 0001_baseline
 Revises:
 Create Date: 2026-08-27

@@ -32,6 +32,16 @@ settings = get_settings()
 _pool_size = max(5, int(getattr(settings, "db_pool_size", 5) or 5))
 _max_overflow = max(0, int(getattr(settings, "db_max_overflow", 10) or 10))
 
+# 统一时间基准：MySQL DATETIME 无时区，库内一律存中国本地 naive 时间。
+# CURRENT_TIMESTAMP(3) / ON UPDATE CURRENT_TIMESTAMP(3) 按「会话 time_zone」求值，
+# 若不固定就会随服务器或容器时区漂移（CI 的 mysql:8.4 容器如不指定 --default-time-zone 默认 UTC，与
+# naive_local_now() 写入的 +08:00 相差 8 小时）。显式钉死会话时区后，
+# 数据库默认值与 Python 写入值才落在同一时间轴上，统计/对比才有意义。
+# SQLite 测试环境没有 time_zone 概念，不能传这个 connect_args。
+_connect_args: dict = {}
+if settings.database_url.startswith(("mysql+aiomysql", "mysql+pymysql", "mysql+mysqldb")):
+    _connect_args["init_command"] = "SET time_zone = '+08:00'"
+
 # 固定可重复读：避免会话落到 READ UNCOMMITTED（脏读）。
 # 幻读靠行锁 / 间隙锁（SELECT FOR UPDATE）和唯一约束，不靠快照读判断“是否已存在”。
 engine = create_async_engine(
@@ -41,6 +51,7 @@ engine = create_async_engine(
     pool_recycle=3600,
     pool_size=_pool_size,
     max_overflow=_max_overflow,
+    connect_args=_connect_args,
     isolation_level="REPEATABLE READ",
 )
 

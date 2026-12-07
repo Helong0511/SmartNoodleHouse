@@ -18,6 +18,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    CheckConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -50,6 +51,7 @@ class DeliveryOrder(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("platform", "platform_order_id"),
         Index("ix_do_created_at_delivery_status", "created_at", "delivery_status"),
+        CheckConstraint("delivery_fee >= 0 AND packing_fee >= 0 AND platform_fee >= 0", name="chk_do_fees"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -119,7 +121,7 @@ class PlatformCategoryMap(Base, TimestampMixin):
     status: Mapped[int] = mapped_column(Integer, default=1)
 
 
-class DeliverySyncAlert(Base):
+class DeliverySyncAlert(Base, TimestampMixin):
     """外卖同步告警：拒单（库存不足）、平台同步失败等，供监控页展示。"""
 
     __tablename__ = "delivery_sync_alerts"
@@ -135,11 +137,10 @@ class DeliverySyncAlert(Base):
     detail: Mapped[str | None] = mapped_column(Text, default=None)
     platform_order_id: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     resolved: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
-class DeliveryRefund(Base):
+class DeliveryRefund(Base, TimestampMixin):
     __tablename__ = "delivery_refunds"
     # 平台退款编号与无编号事件指纹分别唯一；NULL 退款编号由 event_fingerprint 兜底去重。
     __table_args__ = (
@@ -159,10 +160,9 @@ class DeliveryRefund(Base):
     status: Mapped[str] = mapped_column(String(30), default="PENDING")
     raw_payload: Mapped[dict | None] = mapped_column(JSON)
     handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class DeliveryCallbackLog(Base):
+class DeliveryCallbackLog(Base, TimestampMixin):
     __tablename__ = "delivery_callback_logs"
     __table_args__ = (
         UniqueConstraint("platform", "event_id"),
@@ -177,4 +177,3 @@ class DeliveryCallbackLog(Base):
     platform_order_id: Mapped[str | None] = mapped_column(String(64))
     order_id: Mapped[int | None] = mapped_column(BigInteger)
     payload: Mapped[dict | None] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

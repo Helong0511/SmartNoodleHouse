@@ -19,7 +19,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.hot_cache import HotCache
-from app.core.response import money, now_local
+from app.core.response import money, naive_local_now
 from app.models import (
     Customer,
     CustomerTasteProfile,
@@ -399,7 +399,7 @@ def rank_candidates(
     boost_factor: float = CAMPAIGN_BOOST_FACTOR,
 ) -> list[RankedItem]:
     """纯函数：打分 → 去重降权 → 排序 → 多样性重排 → 热销补齐。"""
-    now_dt = _naive(now or datetime.utcnow())
+    now_dt = _naive(now or naive_local_now())
     scene_ctx = scene_ctx or {}
     exclude = set(exclude_ids or [])
     cart_cats = set(cart_category_ids or [])
@@ -654,7 +654,7 @@ class RecommendationService:
             hit = _CF_CACHE.get(int(store_id))
             if hit is not None:
                 return hit
-        since = datetime.utcnow() - timedelta(days=CF_WINDOW_DAYS)
+        since = naive_local_now() - timedelta(days=CF_WINDOW_DAYS)
         a = OrderItem.__table__.alias("oi_a")
         b = OrderItem.__table__.alias("oi_b")
         rows = await db.execute(
@@ -698,7 +698,7 @@ class RecommendationService:
     async def load_recent_purchases(
         db: AsyncSession, customer_id: int, store_id: int
     ) -> dict[int, datetime]:
-        since = datetime.utcnow() - timedelta(days=RECENT_PURCHASE_LOOKBACK_DAYS)
+        since = naive_local_now() - timedelta(days=RECENT_PURCHASE_LOOKBACK_DAYS)
         rows = await db.execute(
             select(OrderItem.product_id, func.max(Order.paid_at))
             .join(Order, Order.id == OrderItem.order_id)

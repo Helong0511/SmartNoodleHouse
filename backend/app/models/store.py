@@ -54,7 +54,7 @@ class DiningTable(Base, TimestampMixin):
     status: Mapped[int] = mapped_column(Integer, default=1)
 
 
-class StoreSetting(Base):
+class StoreSetting(Base, TimestampMixin):
     """门店业务参数覆盖（覆盖全局 system_settings 同名键）"""
     __tablename__ = "store_settings"
     __table_args__ = (UniqueConstraint("store_id", "setting_key"),)
@@ -62,7 +62,6 @@ class StoreSetting(Base):
     store_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("stores.id", ondelete="CASCADE"))
     setting_key: Mapped[str] = mapped_column(String(100))
     setting_value: Mapped[str] = mapped_column(String(500))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class StoreBusinessHours(Base, TimestampMixin):
@@ -87,10 +86,9 @@ class StoreBusinessHours(Base, TimestampMixin):
     is_open: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
-class SystemSetting(Base):
+class SystemSetting(Base, TimestampMixin):
     __tablename__ = "system_settings"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     setting_key: Mapped[str] = mapped_column(String(100), unique=True)
     setting_value: Mapped[str] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(String(255))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

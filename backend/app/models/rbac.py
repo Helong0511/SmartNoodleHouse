@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 from app.models.base import TimestampMixin
 
-class Role(Base):
+class Role(Base, TimestampMixin):
     __tablename__ = "roles"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     code: Mapped[str] = mapped_column(String(50), unique=True)
@@ -32,7 +32,7 @@ class Role(Base):
     description: Mapped[str | None] = mapped_column(String(255))
 
 
-class Permission(Base):
+class Permission(Base, TimestampMixin):
     __tablename__ = "permissions"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     code: Mapped[str] = mapped_column(String(100), unique=True)
@@ -40,7 +40,7 @@ class Permission(Base):
     module: Mapped[str] = mapped_column(String(50))
 
 
-class RolePermission(Base):
+class RolePermission(Base, TimestampMixin):
     __tablename__ = "role_permissions"
     role_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("roles.id"), primary_key=True)
     permission_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("permissions.id"), primary_key=True, index=True)
@@ -61,7 +61,7 @@ class User(Base, TimestampMixin):
     role: Mapped["Role"] = relationship("Role")
 
 
-class OperationLog(Base):
+class OperationLog(Base, TimestampMixin):
     __tablename__ = "operation_logs"
     __table_args__ = (
         Index("ix_operation_logs_created_at_user_id", "created_at", "user_id"),
@@ -87,7 +87,6 @@ class OperationLog(Base):
     category: Mapped[str | None] = mapped_column(String(20), default="STAFF", comment="审计分类")
     # 门店归属：方便按门店过滤；NULL=全局/未绑定（如登录失败、跨店系统操作）
     store_id: Mapped[int | None] = mapped_column(BigInteger, default=None, comment="操作关联门店")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
 class RoleDelegation(Base, TimestampMixin):

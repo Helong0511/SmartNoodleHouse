@@ -60,7 +60,7 @@ class CategorySortSchedule(Base, TimestampMixin):
     auto_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
-class CategorySortScheduleItem(Base):
+class CategorySortScheduleItem(Base, TimestampMixin):
     __tablename__ = "category_sort_schedule_items"
     __table_args__ = (
         UniqueConstraint("schedule_id", "category_id"),
@@ -114,7 +114,7 @@ class Product(Base, TimestampMixin):
     require_product_ids: Mapped[list | None] = mapped_column(JSON, default=None)
 
 
-class ProductImage(Base):
+class ProductImage(Base, TimestampMixin):
     __tablename__ = "product_images"
     __table_args__ = (Index("ix_pi_product_sort", "product_id", "sort_order"),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -122,7 +122,6 @@ class ProductImage(Base):
     image_url: Mapped[str] = mapped_column(String(500))
     image_type: Mapped[str] = mapped_column(String(20), default="DETAIL")
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class OptionGroup(Base, TimestampMixin):
@@ -161,7 +160,7 @@ class Option(Base, TimestampMixin):
     status: Mapped[int] = mapped_column(Integer, default=1)
 
 
-class ProductOptionGroup(Base):
+class ProductOptionGroup(Base, TimestampMixin):
     __tablename__ = "product_option_groups"
     __table_args__ = (UniqueConstraint("product_id", "group_id"),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -206,7 +205,7 @@ class ProductTasteProfile(Base, TimestampMixin):
     derived_from: Mapped[str | None] = mapped_column(String(200), default=None)
 
 
-class CustomerTasteProfile(Base):
+class CustomerTasteProfile(Base, TimestampMixin):
     """顾客多维口味画像（CATEGORY/PRODUCT/TASTE_TAG），行为事件增量聚合。
 
     与规格选项维度的 CustomerPreference 并存：本表由行为流驱动，
@@ -235,12 +234,9 @@ class CustomerTasteProfile(Base):
     event_count: Mapped[int] = mapped_column(Integer, default=0)
     last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_computed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
 
 
-class CustomerBehaviorEvent(Base):
+class CustomerBehaviorEvent(Base, TimestampMixin):
     """顾客行为事件（曝光/点击/加购/移除/复购/评价等），推荐与 A/B 报表的数据源。
 
     event_id 为客户端生成的幂等 UUID；不存 PII（手机号/昵称等），按留存期清理。
@@ -272,9 +268,6 @@ class CustomerBehaviorEvent(Base):
     # 命中的 A/B 实验与桶，格式 "reco_algo:v2"，便于聚合归因
     ab_bucket: Mapped[str | None] = mapped_column(String(80))
     payload: Mapped[dict | None] = mapped_column(JSON, default=None)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), index=True
-    )
 
 
 class ProductFeedback(Base, TimestampMixin):
@@ -323,7 +316,7 @@ class AbExperiment(Base, TimestampMixin):
     description: Mapped[str | None] = mapped_column(String(255))
 
 
-class AbAssignment(Base):
+class AbAssignment(Base, TimestampMixin):
     """顾客在某实验中的稳定分桶记录（幂等 upsert，保证桶位恒定）。"""
 
     __tablename__ = "ab_assignments"

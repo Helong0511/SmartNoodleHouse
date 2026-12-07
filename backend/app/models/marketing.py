@@ -18,6 +18,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    CheckConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -43,7 +44,7 @@ class CustomerSegment(Base, TimestampMixin):
     materialized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
-class CustomerSegmentMember(Base):
+class CustomerSegmentMember(Base, TimestampMixin):
     __tablename__ = "customer_segment_members"
     __table_args__ = (
         UniqueConstraint("segment_id", "customer_id", name="uk_csm_seg_customer"),
@@ -54,7 +55,6 @@ class CustomerSegmentMember(Base):
     )
     segment_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("customer_segments.id", ondelete="CASCADE"))
     customer_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("customers.id", ondelete="CASCADE"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class MarketingCampaign(Base, TimestampMixin):
@@ -238,6 +238,7 @@ class FlashSaleStock(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("campaign_id", "store_id", name="uk_mfss_camp_store"),
         Index("idx_mfss_store", "store_id", "campaign_id"),
+        CheckConstraint("total_quantity >= 0 AND remaining_quantity >= 0 AND remaining_quantity <= total_quantity", name="chk_mfss_stock"),
     )
     id: Mapped[int] = mapped_column(
         BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True
@@ -265,6 +266,7 @@ class FlashSaleClaim(Base, TimestampMixin):
         Index("idx_mfsc_customer_status", "customer_id", "status"),
         Index("idx_mfsc_status_expire", "status", "expires_at"),
         Index("idx_mfsc_campaign_store", "campaign_id", "store_id", "status"),
+        CheckConstraint("unit_no >= 1", name="chk_mfsc_unit_pos"),
     )
     id: Mapped[int] = mapped_column(
         BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True

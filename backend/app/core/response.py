@@ -108,6 +108,11 @@ def naive_local_now() -> datetime:
 
 
 def utc_now() -> datetime:
+    """仅供 JWT / 签名等协议级 UTC 绝对时刻使用。
+
+    禁止用于写入或比较 MySQL DATETIME 列：库内统一存中国本地 naive 时间
+    （见 docs/统一时间字段规范.md），业务侧一律用 naive_local_now()。
+    """
     return datetime.now(timezone.utc)
 
 
