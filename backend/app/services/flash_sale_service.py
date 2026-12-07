@@ -60,6 +60,43 @@ class FlashSaleService:
         return None
 
     @classmethod
+    async def expire_stale(
+        cls, db: AsyncSession, *, now=None, limit: int = 5000
+    ) -> int:
+        """把已过核销时限仍为 CLAIMED 的抢购资格置为 EXPIRED（幂等，供定时任务调用）。
+
+        名额不返还：与核销时发现超时的处理保持一致。
+        """
+        cutoff = now if now is not None else naive_local_now()
+        ids = list(
+            (
+                await db.execute(
+                    select(FlashSaleClaim.id)
+                    .where(
+                        FlashSaleClaim.status == STATUS_CLAIMED,
+                        FlashSaleClaim.expires_at <= cutoff,
+                    )
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not ids:
+            return 0
+        result = await db.execute(
+            update(FlashSaleClaim)
+            .where(
+                FlashSaleClaim.id.in_(ids),
+                # 二次确认：选中后可能已被核销为 USED，不能覆盖
+                FlashSaleClaim.status == STATUS_CLAIMED,
+            )
+            .values(status=STATUS_EXPIRED)
+            .execution_options(synchronize_session=False)
+        )
+        return int(result.rowcount or 0)
+
+    @classmethod
     async def _require_store(cls, db: AsyncSession, store_id: int) -> Store:
         store = await db.get(Store, int(store_id))
         if not store or int(getattr(store, "status", 0) or 0) != 1:

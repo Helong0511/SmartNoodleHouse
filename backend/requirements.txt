@@ -1,8 +1,9 @@
 fastapi>=0.165.0,<0.166.0
 # CVE-2025-62727 / CVE-2026-54283 等 Starlette 旧版本漏洞；锁定安全下限
 starlette>=1.10.0,<2.0
+# ASGI 由 uvicorn 直接提供，不引入 Gunicorn；Gunicorn 系 CVE（如 CVE-2024-1135）不适用于本项目。
 uvicorn[standard]>=0.54.0,<1.0
-# CVE-2024-1135（请求走私）修复于 23.0.0
+# SQLAlchemy 2.1.x async；CHECK 约束需 MySQL 8.0.16+（生产基线 8.4 LTS 已满足）。
 sqlalchemy[asyncio]>=2.1.9,<3.0
 aiomysql>=0.3.2,<0.4
 alembic>=1.20.1,<2.0
@@ -14,9 +15,10 @@ PyJWT[crypto]>=2.15.1,<3.0
 pwdlib[argon2,bcrypt]>=0.4.2,<0.5
 # 限制 bcrypt <5，兼容历史 Passlib bcrypt（包括旧版 72 字节截断语义）；新哈希不再使用 bcrypt。
 bcrypt>=4.1.2,<5.0
-# redis-py 8.1.0 为当前稳定版；8.2.0b1 是预发布版，不进入生产锁。CI 使用 Redis 7.4.12 验证 RESP2、Lua、连接池与故障策略。
-redis>=8.1.0,<8.2.0
-httpx>=0.28.1,<1.0
+# redis-py 8.2.0（2026-11-23）已是正式稳定版，不再是预发布；CI 使用 Redis 7.4.12 验证 RESP2、Lua、连接池与故障策略。
+redis>=8.2.0,<8.3.0
+# 与 tests/requirements.txt 的 0.29.0 对齐，避免 CI 中测试依赖覆盖运行时版本。
+httpx>=0.29.0,<1.0
 # CVE-2024-24762（ReDoS）修复于 0.0.18，取最新修复线
 python-multipart>=0.0.34,<1.0
 apscheduler>=3.11.3,<4.0
@@ -26,14 +28,17 @@ opencv-python-headless>=5.1.0.95,<6.0
 numpy>=2.4.6,<3.0
 # Python 3.13 移除了 stdlib audioop，使用兼容移植版；3.11/3.12 仍使用 stdlib。
 audioop-lts==0.2.2; python_version >= "3.13"
-# Pillow 13.0.0（2026-10-16）修复多项 JPEG/TIFF/OpenJPEG/PDF 等关键图像解析漏洞；生产 Python 3.11+
+# cryptography 50.0.2 供 PyJWT[crypto] 使用；51.x 是主版本升级，须先回归 JWT 签名/验签再解 <51 上限。
 cryptography>=50.0.2,<51
+# Pillow 13.0.0（2026-10-16）修复多项 JPEG/TIFF/OpenJPEG/PDF 等关键图像解析漏洞；生产 Python 3.11+
 Pillow>=13.0.0,<14.0
 pypinyin>=0.55.0,<1.0
 # 农历生日权益日判定：固定在跨平台通用发行线；1.0 的 PyPI 发布文件为 macOS ARM64 专用
 # MIT 许可、跨平台的农历日历库，用于替代 GPLv3+ 许可的 zhdate
 lunar-python>=1.4.9,<2.0
-# 人脸：SCRFD + ArcFace（buffalo_l）；生产必须安装
+# 人脸：SCRFD + ArcFace（buffalo_l）；生产必须安装。
+# 刻意锁 0.7.x：1.x/2.x 改了 prepare() 默认检测尺寸与默认模型（2.1 另增 PersonAnalysis），
+# 升级会改变识别行为，必须先完成实机人脸链路回归，不能只改版本号。
 insightface>=0.7.3,<0.8
 onnxruntime>=1.32.0,<2.0
 # Windows 本机/摄像头迎宾 TTS（SAPI）；Linux local 模式用 espeak，勿在 Ubuntu 强装 pywin32

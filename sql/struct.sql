@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS `ab_assignments` (
   `customer_id` bigint UNSIGNED NOT NULL COMMENT '顾客 → customers.id',
   `bucket` varchar(40) NOT NULL COMMENT '分配到的桶编码',
   `assigned_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '分桶时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uq_aba_experiment_customer`(`experiment_key` ASC, `customer_id` ASC) USING BTREE,
   INDEX `idx_aba_customer`(`customer_id` ASC) USING BTREE,
@@ -74,7 +76,9 @@ CREATE TABLE IF NOT EXISTS `balance_ledger` (
       NULL
     )
   ) STORED COMMENT 'TOPUP 幂等：每充值单至多一条' NULL,
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_bl_order_id`(`order_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_bl_pay_order`(`pay_order_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_bl_topup_recharge`(`topup_recharge_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_bl_refund`(`refund_id` ASC) USING BTREE,
@@ -88,7 +92,10 @@ CREATE TABLE IF NOT EXISTS `balance_ledger` (
   CONSTRAINT `fk_balance_ledger_origin_customer` FOREIGN KEY (`origin_customer_id`) REFERENCES `customers` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
   CONSTRAINT `fk_bl_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_bl_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_bl_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_bl_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_bl_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_bl_refund` FOREIGN KEY (`refund_id`) REFERENCES `payment_refunds` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_bl_after_nonneg` CHECK (`principal_after` >= 0 AND `gift_after` >= 0)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '会员储值流水（本金/赠送金）' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for cameras
@@ -140,6 +147,7 @@ CREATE TABLE IF NOT EXISTS `cashier_shifts` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_shift_closed_by`(`closed_by` ASC) USING BTREE,
   UNIQUE INDEX `uk_cashier_shift_one_open`(`open_operator_key` ASC) USING BTREE,
   INDEX `idx_shift_store_open`(`store_id` ASC, `opened_at` ASC) USING BTREE,
   INDEX `idx_shift_operator_status`(`operator_id` ASC, `status` ASC) USING BTREE,
@@ -155,6 +163,8 @@ CREATE TABLE IF NOT EXISTS `category_sort_schedule_items` (
   `schedule_id` bigint UNSIGNED NOT NULL COMMENT '方案 → category_sort_schedules.id',
   `category_id` bigint UNSIGNED NOT NULL COMMENT '分类 → product_categories.id',
   `sort_order` int NOT NULL DEFAULT 0 COMMENT '时段内排序，越小越靠前',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_sched_cat`(`schedule_id` ASC, `category_id` ASC) USING BTREE,
   INDEX `idx_sched_item_order`(`schedule_id` ASC, `sort_order` ASC) USING BTREE,
@@ -203,6 +213,7 @@ CREATE TABLE IF NOT EXISTS `coupon_templates` (
   `annual_end_month` tinyint UNSIGNED NULL DEFAULT NULL COMMENT '发放窗止月；空=仅起日当天',
   `annual_end_day` tinyint UNSIGNED NULL DEFAULT NULL COMMENT '发放窗止日',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_coupon_tmpl_store`(`store_id` ASC) USING BTREE,
   INDEX `idx_coupon_tmpl_schedule`(`schedule_mode` ASC, `status` ASC) USING BTREE,
@@ -259,6 +270,7 @@ CREATE TABLE IF NOT EXISTS `customer_behavior_events` (
   `ab_bucket` varchar(80) NULL DEFAULT NULL COMMENT '命中的 A/B 桶，如 reco_algo:v2',
   `payload` json NULL COMMENT '事件附加属性（不含手机号/昵称等 PII）',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '事件发生时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uq_cbe_event_id`(`event_id` ASC) USING BTREE,
   INDEX `idx_cbe_customer_created`(`customer_id` ASC, `created_at` ASC) USING BTREE,
@@ -287,6 +299,8 @@ CREATE TABLE IF NOT EXISTS `customer_coupons` (
   `client_request_id` varchar(128) NULL DEFAULT NULL COMMENT 'P0-6: 客户端幂等键；同键重复发券只成功一次',
   `issued_by_user_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '发券人 user_id',
   `issued_at_store_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '发券门店；NULL=不限门店使用',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `coupon_no`(`coupon_no` ASC) USING BTREE,
   UNIQUE INDEX `uq_cc_client_request`(`client_request_id` ASC) USING BTREE,
@@ -298,6 +312,7 @@ CREATE TABLE IF NOT EXISTS `customer_coupons` (
   INDEX `idx_cc_customer_template`(`customer_id` ASC, `template_id` ASC) USING BTREE,
   INDEX `idx_cc_issued_store`(`issued_at_store_id` ASC) USING BTREE,
   INDEX `idx_cc_issued_by`(`issued_by_user_id` ASC) USING BTREE,
+  INDEX `ix_cc_status_expires`(`status` ASC, `expires_at` ASC) USING BTREE,
   INDEX `fk_cc_template`(`template_id` ASC) USING BTREE,
   CONSTRAINT `fk_cc_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_cc_issued_store` FOREIGN KEY (`issued_at_store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
@@ -333,7 +348,9 @@ CREATE TABLE IF NOT EXISTS `customer_preferences` (
   `order_count` int NOT NULL DEFAULT 0 COMMENT '累计点选次数',
   `last_used_at` datetime(3) NULL DEFAULT NULL COMMENT '最近一次点选时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '统计更新时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_cp_category_customer`(`category` ASC, `customer_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_cust_pref`(
     `customer_id` ASC,
     `category` ASC,
@@ -357,6 +374,7 @@ CREATE TABLE IF NOT EXISTS `customer_taste_profiles` (
   `last_event_at` datetime(3) NULL DEFAULT NULL COMMENT '最近行为事件时间（增量水位）',
   `last_computed_at` datetime(3) NULL DEFAULT NULL COMMENT '最近重算时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uq_ctp_customer_dim_target`(
     `customer_id` ASC,
@@ -420,6 +438,9 @@ CREATE TABLE IF NOT EXISTS `customers` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '首次建档时间（游客即可）',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_customers_first_seen_store`(`first_seen_store_id` ASC) USING BTREE,
+  INDEX `idx_customers_first_seen_table`(`first_seen_table_id` ASC) USING BTREE,
+  INDEX `idx_customers_status_created`(`status` ASC, `created_at` ASC) USING BTREE,
   UNIQUE INDEX `customer_no`(`customer_no` ASC) USING BTREE,
   INDEX `idx_customers_phone`(`phone` ASC) USING BTREE,
   INDEX `idx_customers_last_order`(`last_order_at` ASC) USING BTREE,
@@ -429,7 +450,10 @@ CREATE TABLE IF NOT EXISTS `customers` (
   INDEX `fk_customers_reg_table`(`registered_table_id` ASC) USING BTREE,
   CONSTRAINT `fk_customers_level` FOREIGN KEY (`member_level_id`) REFERENCES `member_levels` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_customers_reg_store` FOREIGN KEY (`registered_store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_customers_reg_table` FOREIGN KEY (`registered_table_id`) REFERENCES `tables` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_customers_reg_table` FOREIGN KEY (`registered_table_id`) REFERENCES `tables` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_customers_first_seen_store` FOREIGN KEY (`first_seen_store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_customers_first_seen_table` FOREIGN KEY (`first_seen_table_id`) REFERENCES `tables` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_cust_balance_nonneg` CHECK (`balance_principal` >= 0 AND `balance_gift` >= 0 AND `points` >= 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '顾客主表（游客/会员统一身份）' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for delivery_callback_logs
@@ -443,6 +467,7 @@ CREATE TABLE IF NOT EXISTS `delivery_callback_logs` (
   `order_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '本系统订单 ID（解析后填入）',
   `payload` json NULL COMMENT '回调原文',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '接收时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_dcl_event`(`platform` ASC, `event_id` ASC) USING BTREE,
   INDEX `idx_dcl_platform_order`(
@@ -468,12 +493,12 @@ CREATE TABLE IF NOT EXISTS `delivery_orders` (
   `rider_name` varchar(50) NULL DEFAULT NULL COMMENT '骑手姓名',
   `rider_phone` varchar(20) NULL DEFAULT NULL COMMENT '骑手电话',
   `expected_delivery_at` datetime(3) NULL DEFAULT NULL COMMENT '预计送达时间',
-  `platform_fee` decimal(10, 2) NULL DEFAULT 0.00 COMMENT '平台服务费',
-  `packing_fee` decimal(10, 2) NULL DEFAULT 0.00 COMMENT '打包费（平台侧）',
-  `delivery_fee` decimal(10, 2) NULL DEFAULT 0.00 COMMENT '配送费',
+  `platform_fee` decimal(10, 2) NOT NULL DEFAULT 0.00 COMMENT '平台服务费',
+  `packing_fee` decimal(10, 2) NOT NULL DEFAULT 0.00 COMMENT '打包费（平台侧）',
+  `delivery_fee` decimal(10, 2) NOT NULL DEFAULT 0.00 COMMENT '配送费',
   `logistics_status` varchar(30) NULL DEFAULT NULL COMMENT '物流配送状态',
   `logistics_code` varchar(50) NULL DEFAULT NULL COMMENT '物流状态码',
-  `refund_status` varchar(30) NULL DEFAULT 'NONE' COMMENT 'NONE/PENDING/APPROVED/REJECTED',
+  `refund_status` varchar(30) NOT NULL DEFAULT 'NONE' COMMENT 'NONE/PENDING/APPROVED/REJECTED',
   `urge_count` int NOT NULL DEFAULT 0 COMMENT '顾客催单次数',
   `completed_at` datetime(3) NULL DEFAULT NULL COMMENT '送达/完成时间',
   `raw_payload` json NULL COMMENT '平台原始订单 JSON',
@@ -484,7 +509,8 @@ CREATE TABLE IF NOT EXISTS `delivery_orders` (
   UNIQUE INDEX `order_id`(`order_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_platform_order`(`platform` ASC, `platform_order_id` ASC) USING BTREE,
   INDEX `idx_do_status`(`delivery_status` ASC, `created_at` ASC) USING BTREE,
-  CONSTRAINT `fk_do_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT
+  CONSTRAINT `fk_do_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
+  CONSTRAINT `chk_do_fees` CHECK (`delivery_fee` >= 0 AND `packing_fee` >= 0 AND `platform_fee` >= 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '外卖订单扩展表' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for delivery_product_maps
@@ -530,6 +556,7 @@ CREATE TABLE IF NOT EXISTS `delivery_refunds` (
   `raw_payload` json NULL COMMENT '平台退款报文',
   `handled_at` datetime(3) NULL DEFAULT NULL COMMENT '处理完成时间',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_dr_platform_refund`(`platform` ASC, `platform_refund_id` ASC) USING BTREE,
   UNIQUE INDEX `uq_delivery_refund_event_fingerprint`(`platform` ASC, `event_fingerprint` ASC) USING BTREE,
@@ -552,6 +579,7 @@ CREATE TABLE IF NOT EXISTS `delivery_sync_alerts` (
   `resolved` tinyint NOT NULL DEFAULT 0 COMMENT '0=未处理 1=已处理',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '产生时间',
   `resolved_at` datetime(3) NULL DEFAULT NULL COMMENT '处理时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_dsa_store_resolved`(`store_id` ASC, `resolved` ASC, `created_at` ASC) USING BTREE,
   INDEX `idx_dsa_platform_order`(`platform_order_id` ASC) USING BTREE
@@ -594,17 +622,20 @@ CREATE TABLE IF NOT EXISTS `table_parties` (
   `host_customer_id` bigint UNSIGNED NOT NULL COMMENT '桌主（先扫码加入者）→ customers.id',
   `status` varchar(20) NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN/CLOSED',
   `revision` int NOT NULL DEFAULT 1 COMMENT '共享车乐观锁版本，写操作自增',
+  `open_table_key` bigint UNSIGNED GENERATED ALWAYS AS (IF(`status` = 'OPEN', `table_id`, NULL)) STORED COMMENT '并发保护：仅 OPEN 桌局参与每桌唯一约束',
   `expires_at` datetime(3) NOT NULL COMMENT '过期时间（超时未活动关闭）',
   `closed_at` datetime(3) NULL DEFAULT NULL COMMENT '关闭时间',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  UNIQUE INDEX `uk_tp_one_open_per_table`(`open_table_key` ASC) USING BTREE,
   INDEX `idx_tp_store_table_status`(`store_id` ASC, `table_id` ASC, `status` ASC) USING BTREE,
   INDEX `idx_tp_host`(`host_customer_id` ASC) USING BTREE,
   INDEX `fk_tp_table`(`table_id` ASC) USING BTREE,
   CONSTRAINT `fk_tp_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_tp_table` FOREIGN KEY (`table_id`) REFERENCES `tables` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_tp_host` FOREIGN KEY (`host_customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_tp_host` FOREIGN KEY (`host_customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_tp_revision` CHECK (`revision` >= 1)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '同桌就餐局（共享车容器）' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for table_party_members
@@ -650,7 +681,8 @@ CREATE TABLE IF NOT EXISTS `shared_cart_items` (
   INDEX `idx_sci_product`(`product_id` ASC) USING BTREE,
   CONSTRAINT `fk_sci_party` FOREIGN KEY (`party_id`) REFERENCES `table_parties` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
   CONSTRAINT `fk_sci_adder` FOREIGN KEY (`added_by_customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_sci_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_sci_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_sci_qty_pos` CHECK (`quantity` >= 1)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '同桌共享购物车行（下单前草稿）' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for face_profiles
@@ -666,6 +698,7 @@ CREATE TABLE IF NOT EXISTS `face_profiles` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_fp_consent_customer`(`consent_status` ASC, `customer_id` ASC) USING BTREE,
   INDEX `idx_face_customer`(`customer_id` ASC, `consent_status` ASC) USING BTREE,
   CONSTRAINT `fk_face_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '会员人脸特征档案表' ROW_FORMAT = Dynamic;
@@ -687,7 +720,12 @@ CREATE TABLE IF NOT EXISTS `financial_ledger` (
   `delivery_refund_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '关联外卖退款 → delivery_refunds.id',
   `remark` varchar(500) NULL DEFAULT NULL COMMENT '备注',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入账时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_financial_ledger_payment_id`(`payment_id` ASC) USING BTREE,
+  INDEX `ix_financial_ledger_refund_id`(`refund_id` ASC) USING BTREE,
+  INDEX `idx_fl_delivery_order`(`delivery_order_id` ASC) USING BTREE,
+  INDEX `idx_fl_delivery_refund`(`delivery_refund_id` ASC) USING BTREE,
   UNIQUE INDEX `uq_fin_ledger_entry_payment`(`entry_type` ASC, `payment_id` ASC) USING BTREE,
   UNIQUE INDEX `uq_fin_ledger_entry_refund`(`entry_type` ASC, `refund_id` ASC) USING BTREE,
   UNIQUE INDEX `uq_fin_ledger_entry_delivery_order`(`entry_type` ASC, `delivery_order_id` ASC) USING BTREE,
@@ -717,6 +755,7 @@ CREATE TABLE IF NOT EXISTS `member_levels` (
   `min_points` int NOT NULL DEFAULT 0 COMMENT '升级所需累计积分下限',
   `discount_rate` decimal(5, 2) NOT NULL DEFAULT 1.00 COMMENT '折扣率，保留两位：1.00=无折扣，0.90=九折，0.98=9.8折',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '会员等级定义表' ROW_FORMAT = Dynamic;
 -- ----------------------------
@@ -736,6 +775,7 @@ CREATE TABLE IF NOT EXISTS `operation_logs` (
   `category` varchar(20) NULL DEFAULT 'STAFF' COMMENT '审计分类：STAFF/STORE_ADMIN/CASHIER/KITCHEN/SYSTEM/CUSTOMER/DANGER/INTRUSION',
   `store_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '操作关联门店；NULL=全局/未绑定（如登录失败、跨店系统操作）',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_op_logs_user`(`user_id` ASC, `created_at` ASC) USING BTREE,
   INDEX `idx_op_logs_module`(`module` ASC, `created_at` ASC) USING BTREE,
@@ -793,6 +833,8 @@ CREATE TABLE IF NOT EXISTS `order_item_options` (
   `option_code` varchar(50) NOT NULL COMMENT '选项编码快照（口味统计用）',
   `extra_price_snapshot` decimal(10, 2) NOT NULL DEFAULT 0.00 COMMENT '下单时该选项加价快照',
   `quantity` int NOT NULL DEFAULT 1 COMMENT '该选项数量（多选场景）',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_oio_item`(`order_item_id` ASC) USING BTREE,
   CONSTRAINT `fk_oio_item` FOREIGN KEY (`order_item_id`) REFERENCES `order_items` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT
@@ -809,11 +851,15 @@ CREATE TABLE IF NOT EXISTS `order_items` (
   `quantity` int NOT NULL DEFAULT 1 COMMENT '购买数量',
   `subtotal` decimal(10, 2) NOT NULL COMMENT '行小计 = (单价+规格加价)×数量',
   `remark` varchar(255) NULL DEFAULT NULL COMMENT '单品备注（如 少葱）',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_oi_order`(`order_id` ASC) USING BTREE,
   INDEX `fk_oi_product`(`product_id` ASC) USING BTREE,
   CONSTRAINT `fk_oi_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
-  CONSTRAINT `fk_oi_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_oi_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_oi_qty_pos` CHECK (`quantity` >= 1),
+  CONSTRAINT `chk_oi_amounts` CHECK (`unit_price_snapshot` >= 0 AND `subtotal` >= 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '订单餐品明细表' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Records of order_items
@@ -830,6 +876,7 @@ CREATE TABLE IF NOT EXISTS `order_status_history` (
   `operator_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '操作员工 → users.id（如有）',
   `remark` varchar(255) NULL DEFAULT NULL COMMENT '变更说明',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '变更时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_osh_order`(`order_id` ASC, `created_at` ASC) USING BTREE,
   CONSTRAINT `fk_osh_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT
@@ -875,6 +922,8 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_orders_customer_coupon`(`customer_coupon_id` ASC) USING BTREE,
+  INDEX `idx_orders_customer_voucher`(`customer_voucher_id` ASC) USING BTREE,
   UNIQUE INDEX `order_no`(`order_no` ASC) USING BTREE,
   UNIQUE INDEX `uk_idempotency`(`idempotency_key` ASC) USING BTREE,
   INDEX `idx_orders_customer`(`customer_id` ASC, `created_at` ASC) USING BTREE,
@@ -900,7 +949,8 @@ CREATE TABLE IF NOT EXISTS `orders` (
   CONSTRAINT `fk_orders_kitchen_claim` FOREIGN KEY (`kitchen_claimed_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_orders_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_orders_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_orders_table` FOREIGN KEY (`table_id`) REFERENCES `tables` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_orders_table` FOREIGN KEY (`table_id`) REFERENCES `tables` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_orders_amounts` CHECK (`subtotal` >= 0 AND `discount_amount` >= 0 AND `total_amount` >= 0 AND `coupon_discount` >= 0 AND `voucher_discount` >= 0 AND `packing_fee` >= 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '订单主表' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for outbox_events
@@ -923,13 +973,15 @@ CREATE TABLE IF NOT EXISTS `outbox_events` (
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   `processed_at` datetime(3) NULL DEFAULT NULL COMMENT '处理完成时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_oe_locked_by`(`locked_by` ASC, `status` ASC) USING BTREE,
   UNIQUE INDEX `uq_outbox_agg`(
     `aggregate_type` ASC,
     `aggregate_id` ASC,
     `event_kind` ASC
   ) USING BTREE,
   INDEX `idx_oe_status_retry`(`status` ASC, `next_retry_at` ASC) USING BTREE,
-  INDEX `idx_oe_status_locked`(`status` ASC, `locked_at` ASC) USING BTREE
+  INDEX `idx_oe_status_locked`(`status` ASC, `locked_at` ASC) USING BTREE,
+  CONSTRAINT `chk_oe_attempts` CHECK (`attempt_count` >= 0 AND `max_attempts` >= 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'DB 事务型 outbox 事件' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for processed_messages
@@ -940,6 +992,7 @@ CREATE TABLE IF NOT EXISTS `processed_messages` (
   `message_id` varchar(128) NOT NULL COMMENT '业务唯一消息 ID（如 notify_id、print:order:ticket）',
   `meta_json` varchar(500) NULL DEFAULT NULL COMMENT '可选摘要（排障用，勿存敏感原文）',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '首次处理时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_processed_msg`(`scope` ASC, `message_id` ASC) USING BTREE,
   INDEX `idx_processed_created`(`created_at` ASC) USING BTREE
@@ -953,6 +1006,7 @@ CREATE TABLE IF NOT EXISTS `payment_callback_receipts` (
   `receipt_key` varchar(128) NOT NULL COMMENT '幂等键（如 notify_id + 交易号）',
   `payment_no` varchar(40) NULL DEFAULT NULL COMMENT '关联支付单号',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '首次收到时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_receipt`(`provider` ASC, `receipt_key` ASC) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '支付回调幂等回执表' ROW_FORMAT = Dynamic;
@@ -991,7 +1045,8 @@ CREATE TABLE IF NOT EXISTS `payment_refunds` (
   CONSTRAINT `fk_refund_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_refund_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_payment_refunds_cashier_shift_id` FOREIGN KEY (`cashier_shift_id`) REFERENCES `cashier_shifts` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
-  CONSTRAINT `fk_refund_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_refund_operator` FOREIGN KEY (`operator_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_refund_amount_pos` CHECK (`amount` > 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '支付退款单表' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for payment_status_history
@@ -1004,6 +1059,7 @@ CREATE TABLE IF NOT EXISTS `payment_status_history` (
   `source` varchar(30) NOT NULL COMMENT 'CREATE/CALLBACK/REFUND/QUERY',
   `remark` varchar(255) NULL DEFAULT NULL COMMENT '备注',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '变更时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_psh_payment`(`payment_id` ASC, `created_at` ASC) USING BTREE,
   CONSTRAINT `fk_psh_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT
@@ -1055,7 +1111,8 @@ CREATE TABLE IF NOT EXISTS `payments` (
       `order_id` is null
       and `recharge_order_id` is not null
     )
-  )
+  ),
+  CONSTRAINT `chk_payments_amount_nonneg` CHECK (`amount` >= 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '支付单表' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for permissions
@@ -1066,6 +1123,7 @@ CREATE TABLE IF NOT EXISTS `permissions` (
   `name` varchar(100) NOT NULL COMMENT '权限名称（中文展示）',
   `module` varchar(50) NOT NULL COMMENT '所属模块：product/order/payment/customer 等',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `code`(`code` ASC) USING BTREE
 ) ENGINE = InnoDB AUTO_INCREMENT = 21 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '权限点表' ROW_FORMAT = Dynamic;
@@ -1140,6 +1198,7 @@ CREATE TABLE IF NOT EXISTS `point_ledger` (
       NULL
     )
   ) STORED COMMENT 'EARN 幂等键：每单至多一条发放' NULL,
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_pl_refund`(`refund_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_pl_earn_order`(`earn_order_id` ASC) USING BTREE,
@@ -1149,7 +1208,8 @@ CREATE TABLE IF NOT EXISTS `point_ledger` (
   CONSTRAINT `fk_pl_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_point_ledger_origin_customer` FOREIGN KEY (`origin_customer_id`) REFERENCES `customers` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
   CONSTRAINT `fk_pl_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_pl_refund` FOREIGN KEY (`refund_id`) REFERENCES `payment_refunds` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_pl_refund` FOREIGN KEY (`refund_id`) REFERENCES `payment_refunds` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_pl_balance_nonneg` CHECK (`balance_after` >= 0)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '会员积分流水' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for pos_refund_requests
@@ -1175,6 +1235,8 @@ CREATE TABLE IF NOT EXISTS `pos_refund_requests` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_prr_reviewed_by`(`reviewed_by` ASC) USING BTREE,
+  INDEX `idx_prr_refund_id`(`refund_id` ASC) USING BTREE,
   INDEX `idx_pos_refund_store_status`(`store_id` ASC, `status` ASC, `created_at` ASC) USING BTREE,
   INDEX `idx_pos_refund_order`(`order_id` ASC) USING BTREE,
   INDEX `idx_pos_refund_requester`(`requested_by` ASC, `created_at` ASC) USING BTREE,
@@ -1182,7 +1244,9 @@ CREATE TABLE IF NOT EXISTS `pos_refund_requests` (
   CONSTRAINT `fk_pos_refund_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_pos_refund_payment` FOREIGN KEY (`payment_id`) REFERENCES `payments` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
   CONSTRAINT `fk_pos_refund_requester` FOREIGN KEY (`requested_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_pos_refund_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_pos_refund_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_prr_reviewed_by` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_prr_refund` FOREIGN KEY (`refund_id`) REFERENCES `payment_refunds` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '收银退款申请' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for print_jobs
@@ -1268,6 +1332,7 @@ CREATE TABLE IF NOT EXISTS `product_images` (
   `image_type` varchar(20) NOT NULL DEFAULT 'DETAIL' COMMENT 'MAIN=主图 | DETAIL=详情图 | OPTION=规格示意图',
   `sort_order` int NOT NULL DEFAULT 0 COMMENT '同类型内排序',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_pi_product`(`product_id` ASC, `sort_order` ASC) USING BTREE,
   CONSTRAINT `fk_pi_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT
@@ -1280,6 +1345,8 @@ CREATE TABLE IF NOT EXISTS `product_option_groups` (
   `product_id` bigint UNSIGNED NOT NULL COMMENT '餐品 → products.id',
   `group_id` bigint UNSIGNED NOT NULL COMMENT '规格组 → option_groups.id',
   `sort_order` int NOT NULL DEFAULT 0 COMMENT '该餐品下规格组展示顺序',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_product_group`(`product_id` ASC, `group_id` ASC) USING BTREE,
   INDEX `fk_pog_group`(`group_id` ASC) USING BTREE,
@@ -1412,6 +1479,8 @@ CREATE TABLE IF NOT EXISTS `recharge_orders` (
 CREATE TABLE IF NOT EXISTS `role_permissions` (
   `role_id` bigint UNSIGNED NOT NULL COMMENT '角色 ID → roles.id',
   `permission_id` bigint UNSIGNED NOT NULL COMMENT '权限 ID → permissions.id',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`role_id`, `permission_id`) USING BTREE,
   INDEX `fk_rp_perm`(`permission_id` ASC) USING BTREE,
   CONSTRAINT `fk_rp_perm` FOREIGN KEY (`permission_id`) REFERENCES `permissions` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
@@ -1475,6 +1544,7 @@ CREATE TABLE IF NOT EXISTS `store_settings` (
   `setting_key` varchar(100) NOT NULL COMMENT '参数键，如 packing_fee_enabled',
   `setting_value` varchar(500) NOT NULL COMMENT '参数值（字符串存储，由业务解析类型）',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '最后修改时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_store_setting`(`store_id` ASC, `setting_key` ASC) USING BTREE,
   CONSTRAINT `fk_ss_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT
@@ -1508,6 +1578,7 @@ CREATE TABLE IF NOT EXISTS `system_settings` (
   `setting_value` text NOT NULL COMMENT '配置值',
   `description` varchar(255) NULL DEFAULT NULL COMMENT '配置说明',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '最后修改时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `setting_key`(`setting_key` ASC) USING BTREE
 ) ENGINE = InnoDB AUTO_INCREMENT = 38 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '系统全局配置表' ROW_FORMAT = Dynamic;
@@ -1565,6 +1636,7 @@ CREATE TABLE IF NOT EXISTS `visitor_events` (
   `snapshot_path` varchar(500) NULL DEFAULT NULL COMMENT '抓拍图存储路径',
   `expires_at` datetime(3) NOT NULL COMMENT '数据保留到期时间（到期可清理）',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入库时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_ve_camera_time`(`camera_id` ASC, `event_time` ASC) USING BTREE,
   INDEX `idx_ve_expires`(`expires_at` ASC) USING BTREE,
@@ -1591,11 +1663,15 @@ CREATE TABLE IF NOT EXISTS `webhook_inbox` (
   `locked_by` varchar(64) NULL DEFAULT NULL COMMENT '锁持有者标识（实例/worker）',
   `received_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '接收时间',
   `processed_at` datetime(3) NULL DEFAULT NULL COMMENT '处理完成时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_wi_attempt_count`(`attempt_count` ASC) USING BTREE,
   UNIQUE INDEX `uk_webhook_event`(`channel` ASC, `event_id` ASC) USING BTREE,
   INDEX `idx_wi_status`(`status` ASC, `received_at` ASC) USING BTREE,
   INDEX `idx_wi_retry`(`status` ASC, `next_retry_at` ASC) USING BTREE,
-  INDEX `idx_wi_locked`(`locked_at` ASC, `locked_by` ASC) USING BTREE
+  INDEX `idx_wi_locked`(`locked_at` ASC, `locked_by` ASC) USING BTREE,
+  CONSTRAINT `chk_wi_attempts` CHECK (`attempt_count` >= 0)
 ) ENGINE = InnoDB AUTO_INCREMENT = 1 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'Webhook 异步收件箱' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for welcome_logs
@@ -1606,6 +1682,7 @@ CREATE TABLE IF NOT EXISTS `welcome_logs` (
   `camera_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '触发摄像头 → cameras.id',
   `welcome_text` varchar(500) NOT NULL COMMENT '播报/展示的欢迎语（可含口味推荐）',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '迎宾时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   INDEX `idx_welcome_customer`(`customer_id` ASC, `created_at` ASC) USING BTREE,
   INDEX `idx_welcome_camera`(`camera_id` ASC) USING BTREE,
@@ -1623,6 +1700,8 @@ CREATE TABLE IF NOT EXISTS `customer_favorite_products` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '收藏时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_customer_favorite_products_product_id`(`product_id` ASC) USING BTREE,
+  INDEX `ix_customer_favorite_products_store_id`(`store_id` ASC) USING BTREE,
   UNIQUE INDEX `uq_cfp_customer_product`(`customer_id` ASC, `product_id` ASC) USING BTREE,
   INDEX `ix_cfp_customer_store`(`customer_id` ASC, `store_id` ASC) USING BTREE,
   CONSTRAINT `fk_cfp_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
@@ -1649,6 +1728,8 @@ CREATE TABLE IF NOT EXISTS `invoice_requests` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_invoice_requests_status`(`status` ASC) USING BTREE,
+  INDEX `ix_invoice_customer`(`customer_id` ASC) USING BTREE,
   UNIQUE INDEX `uq_invoice_order`(`order_id` ASC) USING BTREE,
   INDEX `ix_invoice_requests_store_status`(`store_id` ASC, `status` ASC) USING BTREE,
   CONSTRAINT `fk_invoice_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
@@ -1674,11 +1755,13 @@ CREATE TABLE IF NOT EXISTS `queue_tickets` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_queue_tickets_status`(`status` ASC) USING BTREE,
   UNIQUE INDEX `uq_queue_store_date_number`(`store_id` ASC, `issue_date` ASC, `number` ASC) USING BTREE,
   INDEX `ix_queue_store_status`(`store_id` ASC, `status` ASC) USING BTREE,
   INDEX `ix_queue_customer`(`customer_id` ASC, `issue_date` ASC) USING BTREE,
   CONSTRAINT `fk_queue_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT `fk_queue_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_queue_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_qt_positive` CHECK (`number` >= 1 AND `people_count` >= 1)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '到店排队取号表' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for social_identity_types
@@ -1716,6 +1799,8 @@ CREATE TABLE IF NOT EXISTS `customer_social_identities` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_csi_status`(`status` ASC, `customer_id` ASC) USING BTREE,
+  INDEX `idx_csi_reviewed_by`(`reviewed_by` ASC) USING BTREE,
   INDEX `idx_csi_customer_status`(`customer_id` ASC, `status` ASC) USING BTREE,
   INDEX `idx_csi_store_status`(`store_id` ASC, `status` ASC) USING BTREE,
   INDEX `idx_csi_code_status`(`identity_code` ASC, `status` ASC) USING BTREE,
@@ -1751,6 +1836,8 @@ CREATE TABLE IF NOT EXISTS `social_benefit_rules` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_sbr_coupon_template`(`coupon_template_id` ASC) USING BTREE,
+  INDEX `idx_sbr_gift_product`(`gift_product_id` ASC) USING BTREE,
   INDEX `idx_sbr_store_code_status`(`store_id` ASC, `identity_code` ASC, `status` ASC) USING BTREE,
   INDEX `idx_sbr_priority`(`priority` ASC, `status` ASC) USING BTREE,
   CONSTRAINT `fk_sbr_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
@@ -1778,6 +1865,9 @@ CREATE TABLE IF NOT EXISTS `social_benefit_redemptions` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `ix_social_benefit_redemptions_store_id`(`store_id` ASC) USING BTREE,
+  INDEX `idx_sbrd_coupon`(`coupon_id` ASC) USING BTREE,
+  INDEX `idx_sbrd_operator`(`operator_user_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_sbrd_idem`(`idempotency_key` ASC) USING BTREE,
   INDEX `idx_sbrd_customer_store_day`(`customer_id` ASC, `store_id` ASC, `created_at` ASC) USING BTREE,
   INDEX `idx_sbrd_order`(`order_id` ASC) USING BTREE,
@@ -1818,6 +1908,7 @@ CREATE TABLE IF NOT EXISTS `customer_segment_members` (
   `segment_id` bigint UNSIGNED NOT NULL COMMENT '分群 → customer_segments.id',
   `customer_id` bigint UNSIGNED NOT NULL COMMENT '顾客 → customers.id',
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入群时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_csm_seg_customer`(`segment_id` ASC, `customer_id` ASC) USING BTREE,
   INDEX `idx_csm_customer`(`customer_id` ASC) USING BTREE,
@@ -1854,6 +1945,9 @@ CREATE TABLE IF NOT EXISTS `marketing_campaigns` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_mc_segment`(`segment_id` ASC) USING BTREE,
+  INDEX `idx_mc_coupon_template`(`coupon_template_id` ASC) USING BTREE,
+  INDEX `idx_mc_created_by`(`created_by` ASC) USING BTREE,
   UNIQUE INDEX `uk_mc_store_code`(`store_id` ASC, `code` ASC) USING BTREE,
   UNIQUE INDEX `uk_mc_code_key`(`code_key` ASC) USING BTREE,
   INDEX `idx_mc_status_time`(`status` ASC, `start_at` ASC, `end_at` ASC) USING BTREE,
@@ -1899,6 +1993,7 @@ CREATE TABLE IF NOT EXISTS `marketing_tasks` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_mt_store`(`store_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_mt_idem`(`idempotency_key` ASC) USING BTREE,
   INDEX `idx_mt_status_sched`(`status` ASC, `scheduled_at` ASC) USING BTREE,
   INDEX `idx_mt_campaign`(`campaign_id` ASC, `status` ASC) USING BTREE,
@@ -1926,6 +2021,7 @@ CREATE TABLE IF NOT EXISTS `marketing_message_logs` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_mml_store`(`store_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_mml_idem`(`idempotency_key` ASC) USING BTREE,
   INDEX `idx_mml_customer_sent`(`customer_id` ASC, `sent_at` ASC) USING BTREE,
   INDEX `idx_mml_campaign_status`(`campaign_id` ASC, `status` ASC) USING BTREE,
@@ -1955,6 +2051,8 @@ CREATE TABLE IF NOT EXISTS `campaign_attributions` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_ca_store`(`store_id` ASC) USING BTREE,
+  INDEX `idx_ca_coupon`(`coupon_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_ca_idem`(`idempotency_key` ASC) USING BTREE,
   INDEX `idx_ca_campaign_status`(`campaign_id` ASC, `status` ASC) USING BTREE,
   INDEX `idx_ca_order`(`order_id` ASC) USING BTREE,
@@ -2084,6 +2182,8 @@ CREATE TABLE IF NOT EXISTS `archived_order_snapshots` (
   `original_created_at` datetime(3) NOT NULL COMMENT '原下单时间',
   `payload` json NOT NULL COMMENT '订单+明细+支付摘要快照',
   `archived_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '归档时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE INDEX `uk_aos_order_id`(`order_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_aos_order_no`(`order_no` ASC) USING BTREE,
@@ -2099,6 +2199,7 @@ CREATE TABLE IF NOT EXISTS `leader_fencing_state` (
   `epoch` bigint NOT NULL DEFAULT 0 COMMENT '数据库 fencing epoch',
   `owner_id` varchar(64) NULL DEFAULT NULL COMMENT '当前 leader owner token',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   PRIMARY KEY (`id`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'Leader fencing 状态' ROW_FORMAT = Dynamic;
 -- ----------------------------
@@ -2131,6 +2232,7 @@ CREATE TABLE IF NOT EXISTS `marketing_flash_sales` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_mfs_product`(`product_id` ASC) USING BTREE,
   UNIQUE INDEX `uk_mfs_campaign`(`campaign_id` ASC) USING BTREE,
   CONSTRAINT `fk_mfs_campaign` FOREIGN KEY (`campaign_id`) REFERENCES `marketing_campaigns` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
   CONSTRAINT `fk_mfs_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
@@ -2153,7 +2255,8 @@ CREATE TABLE IF NOT EXISTS `marketing_flash_sale_stocks` (
   INDEX `ix_mfss_product`(`product_id` ASC) USING BTREE,
   CONSTRAINT `fk_mfss_campaign` FOREIGN KEY (`campaign_id`) REFERENCES `marketing_campaigns` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
   CONSTRAINT `fk_mfss_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
-  CONSTRAINT `fk_mfss_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+  CONSTRAINT `fk_mfss_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `chk_mfss_stock` CHECK (`total_quantity` >= 0 AND `remaining_quantity` >= 0 AND `remaining_quantity` <= `total_quantity`)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '抢购门店库存' ROW_FORMAT = Dynamic;
 -- ----------------------------
 -- Table structure for marketing_flash_sale_claims
@@ -2176,6 +2279,8 @@ CREATE TABLE IF NOT EXISTS `marketing_flash_sale_claims` (
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
   `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '更新时间',
   PRIMARY KEY (`id`) USING BTREE,
+  INDEX `idx_mfsc_store`(`store_id` ASC) USING BTREE,
+  INDEX `idx_mfsc_verified_by`(`verified_by` ASC) USING BTREE,
   UNIQUE INDEX `uk_mfsc_cust_unit`(`campaign_id` ASC, `customer_id` ASC, `unit_no` ASC) USING BTREE,
   UNIQUE INDEX `uk_mfsc_no`(`claim_no` ASC) USING BTREE,
   UNIQUE INDEX `uk_mfsc_req`(`client_request_id` ASC) USING BTREE,
@@ -2185,81 +2290,12 @@ CREATE TABLE IF NOT EXISTS `marketing_flash_sale_claims` (
   CONSTRAINT `fk_mfsc_campaign` FOREIGN KEY (`campaign_id`) REFERENCES `marketing_campaigns` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
   CONSTRAINT `fk_mfsc_store` FOREIGN KEY (`store_id`) REFERENCES `stores` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
   CONSTRAINT `fk_mfsc_customer` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT,
-  CONSTRAINT `fk_mfsc_verified_by` FOREIGN KEY (`verified_by`) REFERENCES `users` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT
+  CONSTRAINT `fk_mfsc_verified_by` FOREIGN KEY (`verified_by`) REFERENCES `users` (`id`) ON DELETE SET NULL ON UPDATE RESTRICT,
+  CONSTRAINT `chk_mfsc_unit_pos` CHECK (`unit_no` >= 1)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '限量抢购资格' ROW_FORMAT = Dynamic;
 
 -- END CANONICAL SCHEMA
-SET FOREIGN_KEY_CHECKS = 1;
 
-
--- 0040/0041 marketing flash-sale schema (kept in sync with Alembic migrations)
-CREATE TABLE IF NOT EXISTS `marketing_campaign_stores` (
-  `id` bigint UNSIGNED NOT NULL AUTO_INCREMENT,
-  `campaign_id` bigint UNSIGNED NOT NULL,
-  `store_id` bigint UNSIGNED NOT NULL,
-  `included` tinyint(1) NOT NULL DEFAULT 0 COMMENT '0=排除该门店（总部活动默认全店参与）',
-  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`) USING BTREE,
-  UNIQUE INDEX `uk_mcs_camp_store`(`campaign_id` ASC, `store_id` ASC) USING BTREE,
-  INDEX `idx_mcs_store`(`store_id` ASC, `campaign_id` ASC) USING BTREE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-COMMENT='活动参与门店例外（总部活动默认全店参与）';
-
-CREATE TABLE IF NOT EXISTS `marketing_flash_sales` (
-  `id` bigint UNSIGNED NOT NULL AUTO_INCREMENT,
-  `campaign_id` bigint UNSIGNED NOT NULL,
-  `product_id` bigint UNSIGNED NOT NULL,
-  `per_customer_limit` int NOT NULL DEFAULT 1 COMMENT '每人限购数量',
-  `claim_valid_minutes` int NOT NULL DEFAULT 30 COMMENT '资格有效分钟数',
-  `verify_deadline_at` datetime(3) NULL DEFAULT NULL COMMENT '绝对核销截止',
-  `notice` varchar(200) NULL DEFAULT NULL,
-  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`) USING BTREE,
-  UNIQUE INDEX `uk_mfs_campaign`(`campaign_id` ASC) USING BTREE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-COMMENT='限量免费抢购配置';
-
-CREATE TABLE IF NOT EXISTS `marketing_flash_sale_stocks` (
-  `id` bigint UNSIGNED NOT NULL AUTO_INCREMENT,
-  `campaign_id` bigint UNSIGNED NOT NULL,
-  `store_id` bigint UNSIGNED NOT NULL,
-  `product_id` bigint UNSIGNED NULL DEFAULT NULL COMMENT '本店抢购餐品；空=回退活动配置',
-  `total_quantity` int NOT NULL DEFAULT 0,
-  `remaining_quantity` int NOT NULL DEFAULT 0,
-  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`) USING BTREE,
-  UNIQUE INDEX `uk_mfss_camp_store`(`campaign_id` ASC, `store_id` ASC) USING BTREE,
-  INDEX `idx_mfss_store`(`store_id` ASC, `campaign_id` ASC) USING BTREE,
-  INDEX `ix_mfss_product`(`product_id` ASC) USING BTREE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-COMMENT='抢购门店库存（条件 UPDATE 原子扣减）';
-
-CREATE TABLE IF NOT EXISTS `marketing_flash_sale_claims` (
-  `id` bigint UNSIGNED NOT NULL AUTO_INCREMENT,
-  `campaign_id` bigint UNSIGNED NOT NULL,
-  `store_id` bigint UNSIGNED NOT NULL,
-  `customer_id` bigint UNSIGNED NOT NULL,
-  `unit_no` int NOT NULL DEFAULT 1 COMMENT '同一顾客第几份，配合唯一键限购',
-  `claim_no` varchar(40) NOT NULL,
-  `status` varchar(20) NOT NULL DEFAULT 'CLAIMED',
-  `claimed_at` datetime(3) NOT NULL,
-  `expires_at` datetime(3) NOT NULL,
-  `verify_deadline_at` datetime(3) NULL DEFAULT NULL,
-  `order_id` bigint UNSIGNED NULL DEFAULT NULL,
-  `verified_at` datetime(3) NULL DEFAULT NULL,
-  `verified_by` bigint UNSIGNED NULL DEFAULT NULL,
-  `client_request_id` varchar(64) NULL DEFAULT NULL,
-  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`) USING BTREE,
-  UNIQUE INDEX `uk_mfsc_cust_unit`(`campaign_id` ASC, `customer_id` ASC, `unit_no` ASC) USING BTREE,
-  UNIQUE INDEX `uk_mfsc_no`(`claim_no` ASC) USING BTREE,
-  UNIQUE INDEX `uk_mfsc_req`(`client_request_id` ASC) USING BTREE,
-  INDEX `idx_mfsc_customer_status`(`customer_id` ASC, `status` ASC) USING BTREE,
-  INDEX `idx_mfsc_status_expire`(`status` ASC, `expires_at` ASC) USING BTREE,
-  INDEX `idx_mfsc_campaign_store`(`campaign_id` ASC, `store_id` ASC, `status` ASC) USING BTREE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-COMMENT='顾客抢购资格';
+-- 注：0040/0041 抢购表的旧版无外键 DDL 已移除（曾位于此处，属于永不执行的死代码）。
+-- CANONICAL 段内已包含带完整外键的正式定义；老库由迁移 0057 补齐外键。
+-- 结构真源以 -- BEGIN / -- END CANONICAL SCHEMA 之间的 DDL 为唯一依据。

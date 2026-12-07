@@ -109,6 +109,10 @@ jobs:
           python scripts/check_text_encoding.py
       - name: Check duplicate Python imports
         run: python scripts/check_duplicate_imports.py
+      - name: Verify canonical schema / ORM sync
+        run: python scripts/check_schema_sync.py
+      - name: Verify MySQL 8.4 LTS syntax compatibility
+        run: python scripts/check_mysql84_compat.py
       - name: Audit backend dependency references
         run: python scripts/check_python_dependency_usage.py
       - name: Compile check
@@ -290,7 +294,11 @@ jobs:
     timeout-minutes: 15
     services:
       mysql:
-        image: mysql:8.0
+        # MySQL 8.0 社区版已于 2026-04-30 EOL；8.4 是当前 LTS（支持至 2032-04）。
+        # 8.4 默认禁用 mysql_native_password，本 job 建用户已显式使用 caching_sha2_password。
+        # 8.4 移除了 default-authentication-plugin / GROUP BY ASC|DESC 等旧语法，
+        # 由 scripts/check_mysql84_compat.py 做静态防回归。
+        image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_ROOT_HOST: "%"
@@ -298,6 +306,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
+          --default-time-zone=+08:00
           --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
           --health-interval=10s
           --health-timeout=5s
@@ -414,6 +423,31 @@ jobs:
           test "$(mysql -N -h 127.0.0.1 -uroot smart_noodle_ci -e "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='payment_reconcile_batches' AND INDEX_NAME='uk_prb_channel_bill_store'")" = "1"
           test "$(mysql -N -h 127.0.0.1 -uroot smart_noodle_ci -e "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='payment_reconcile_batches' AND INDEX_NAME='ix_payment_reconcile_batches_scope_store_id'")" = "1"
           # Leave the disposable CI schema at the latest migration head.
+      - name: Verify MySQL 8.4 LTS baseline and 0057/0058 migration artefacts
+        env:
+          MYSQL_PWD: root
+        run: |
+          set -euo pipefail
+          version="$(mysql -N -h 127.0.0.1 -uroot -e "SELECT VERSION()")"
+          echo "MySQL version: $version"
+          case "$version" in
+            8.4.*) ;;
+            *) echo "expected MySQL 8.4 LTS, got $version" >&2; exit 1 ;;
+          esac
+          # CURRENT_TIMESTAMP(3) 与 naive_local_now() 必须落在同一时间轴。
+          offset="$(mysql -N -h 127.0.0.1 -uroot -e "SELECT TIMEDIFF(NOW(), UTC_TIMESTAMP())")"
+          echo "server UTC offset: $offset"
+          test "$offset" = "08:00:00"
+          plugin="$(mysql -N -h 127.0.0.1 -uroot -e "SELECT plugin FROM mysql.user WHERE User = 'ci_test' AND Host = '%'")"
+          test "$plugin" = "caching_sha2_password"
+          # 0058：除 alembic_version 外，所有业务表都必须有标准时间列。
+          missing="$(mysql -N -h 127.0.0.1 -uroot smart_noodle_ci -e "SELECT COUNT(*) FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' AND t.TABLE_NAME <> 'alembic_version' AND (NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS c WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME AND c.COLUMN_NAME = 'created_at') OR NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS c WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME AND c.COLUMN_NAME = 'updated_at'))")"
+          echo "tables missing standard time columns: $missing"
+          test "$missing" = "0"
+          # 0057：并发唯一约束与生成列存在，悬空 gate 表已下线。
+          test "$(mysql -N -h 127.0.0.1 -uroot smart_noodle_ci -e "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'table_parties' AND COLUMN_NAME = 'open_table_key' AND EXTRA LIKE '%GENERATED%'")" = "1"
+          test "$(mysql -N -h 127.0.0.1 -uroot smart_noodle_ci -e "SELECT COUNT(DISTINCT INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'table_parties' AND INDEX_NAME = 'uk_tp_one_open_per_table' AND NON_UNIQUE = 0")" = "1"
+          test "$(mysql -N -h 127.0.0.1 -uroot smart_noodle_ci -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'customer_write_gates'")" = "0"
       - name: Run MySQL-marked tests
         env:
           PYTHONPATH: backend

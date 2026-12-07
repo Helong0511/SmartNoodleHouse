@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from app.core.response import naive_local_now
 from app.models import (
     CustomerBehaviorEvent,
     CustomerTasteProfile,
@@ -233,8 +234,6 @@ class TasteLearningService:
     @staticmethod
     async def learn_from_feedback(db, feedback) -> None:
         """轻量评价直接 fold（评价明细已独立入库；此处分流口味信号）。"""
-        from datetime import timezone
-
         from app.models import Customer
         customer = await db.get(Customer, int(feedback.customer_id))
         if not customer or not int(getattr(customer, "recommend_opt_in", 0) or 0):
@@ -253,7 +252,7 @@ class TasteLearningService:
             event_type="FEEDBACK",
         )
         # flush 后 MySQL server_default 可能尚未回填到 ORM，避免 None 时间戳导致折叠崩溃
-        at = feedback.created_at or datetime.now(timezone.utc)
+        at = feedback.created_at or naive_local_now()
         for dim_type, tkey, tname in TasteLearningService._event_keys(
             fake_ev, products, cat_names, keys_by_product
         ):

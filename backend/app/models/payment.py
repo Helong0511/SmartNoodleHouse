@@ -18,6 +18,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    CheckConstraint,
 )
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -33,6 +34,7 @@ class Payment(Base, TimestampMixin):
         Index("ix_payments_paid_at_status", "paid_at", "status"),
         Index("ix_payments_order_id_status", "order_id", "status"),
         Index("ix_payments_cashier_shift_status", "cashier_shift_id", "status"),
+        CheckConstraint("amount >= 0", name="chk_payments_amount_nonneg"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     payment_no: Mapped[str] = mapped_column(String(40), unique=True, index=True)
@@ -64,6 +66,7 @@ class PaymentRefund(Base, TimestampMixin):
         Index("ix_pr_status_succeeded_at", "status", "succeeded_at"),
         Index("ix_pr_next_retry_at_status", "next_retry_at", "status"),
         Index("ix_pr_cashier_shift_status", "cashier_shift_id", "status"),
+        CheckConstraint("amount > 0", name="chk_refund_amount_pos"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     refund_no: Mapped[str] = mapped_column(String(40), unique=True)
@@ -140,7 +143,7 @@ class PosRefundRequest(Base, TimestampMixin):
     execution_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
-class PaymentStatusHistory(Base):
+class PaymentStatusHistory(Base, TimestampMixin):
     __tablename__ = "payment_status_history"
     __table_args__ = (Index("ix_psh_created_at_payment_id", "created_at", "payment_id"),)
 
@@ -150,10 +153,9 @@ class PaymentStatusHistory(Base):
     to_status: Mapped[str] = mapped_column(String(20))
     source: Mapped[str] = mapped_column(String(30))
     remark: Mapped[str | None] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class PaymentCallbackReceipt(Base):
+class PaymentCallbackReceipt(Base, TimestampMixin):
     __tablename__ = "payment_callback_receipts"
     __table_args__ = (UniqueConstraint("provider", "receipt_key"),)
 
@@ -161,7 +163,6 @@ class PaymentCallbackReceipt(Base):
     provider: Mapped[str] = mapped_column(String(20))
     receipt_key: Mapped[str] = mapped_column(String(128))
     payment_no: Mapped[str | None] = mapped_column(String(32))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class PaymentReconcileBatch(Base, TimestampMixin):

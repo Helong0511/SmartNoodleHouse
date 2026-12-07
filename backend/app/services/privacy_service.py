@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -23,7 +23,7 @@ from app.models import (
     ProductFeedback,
 )
 from app.services.audit_service import AuditService
-from app.core.response import serialize_dt
+from app.core.response import naive_local_now, serialize_dt
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,7 @@ class PrivacyService:
         if opt_in:
             # 顾客主动点击授权后调用；每次重新开启均记录新的同意时间与政策版本。
             customer.consent_version = CONSENT_VERSION
-            customer.recommend_consent_at = datetime.now(timezone.utc)
+            customer.recommend_consent_at = naive_local_now()
         else:
             # 撤回授权后立即清除派生画像与行为数据；订单及财务凭证不删除。
             await cls.clear_taste_profile(db, customer, request=request)
@@ -212,7 +212,7 @@ class PrivacyService:
     ) -> dict[str, Any]:
         """记录版本化同意留痕。"""
         ver = (version or CONSENT_VERSION).strip()[:40]
-        now = datetime.now(timezone.utc)
+        now = naive_local_now()
         old_ver = customer.consent_version
         customer.consent_version = ver
         customer.recommend_consent_at = now
@@ -240,9 +240,14 @@ class PrivacyService:
     async def cleanup_expired_events(cls, db: AsyncSession, retention_days: int | None = None) -> int:
         """定时清理超期行为事件（leader fence 由 scheduler 包裹）。"""
         days = retention_days or DEFAULT_RETENTION_DAYS
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        cutoff = naive_local_now() - timedelta(days=days)
+        # bulk DELETE 不需要把条件回放到 session 中的 ORM 对象上：测试工厂里
+        # 历史行为事件可能带 aware UTC 时间戳，而库内/cutoff 是本地 naive，
+        # 让 SQLAlchemy 在 Python 侧 evaluate 会抛 naive/aware 比较 TypeError。
         result = await db.execute(
-            delete(CustomerBehaviorEvent).where(CustomerBehaviorEvent.created_at < cutoff)
+            delete(CustomerBehaviorEvent)
+            .where(CustomerBehaviorEvent.created_at < cutoff)
+            .execution_options(synchronize_session=False)
         )
         n = result.rowcount or 0
         await db.commit()

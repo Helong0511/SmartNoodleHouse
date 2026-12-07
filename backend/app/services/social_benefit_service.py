@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -348,6 +348,41 @@ class SocialBenefitService:
         return row
 
     @staticmethod
+    async def expire_stale(
+        db: AsyncSession, *, now: datetime | None = None, limit: int = 5000
+    ) -> int:
+        """把已过 valid_to 仍为 ACTIVE 的公益身份置为 EXPIRED（幂等，供定时任务调用）。"""
+        cutoff = now if now is not None else naive_local_now()
+        ids = list(
+            (
+                await db.execute(
+                    select(CustomerSocialIdentity.id)
+                    .where(
+                        CustomerSocialIdentity.status == SocialBenefitService.ACTIVE,
+                        CustomerSocialIdentity.valid_to.isnot(None),
+                        CustomerSocialIdentity.valid_to <= cutoff,
+                    )
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not ids:
+            return 0
+        result = await db.execute(
+            update(CustomerSocialIdentity)
+            .where(
+                CustomerSocialIdentity.id.in_(ids),
+                # 二次确认：选中后可能已被换证作废/取消，不能覆盖
+                CustomerSocialIdentity.status == SocialBenefitService.ACTIVE,
+            )
+            .values(status=SocialBenefitService.EXPIRED)
+            .execution_options(synchronize_session=False)
+        )
+        return int(result.rowcount or 0)
+
+    @staticmethod
     async def list_identities(
         db: AsyncSession,
         *,
@@ -366,9 +401,32 @@ class SocialBenefitService:
             )
             q = q.where(cond)
             cq = cq.where(cond)
+        now_cutoff = naive_local_now()
         if status:
-            q = q.where(CustomerSocialIdentity.status == status)
-            cq = cq.where(CustomerSocialIdentity.status == status)
+            st = status.strip().upper()
+            if st == SocialBenefitService.ACTIVE:
+                # 有效期已过但尚未落库的认定不能再算「已生效」
+                cond = and_(
+                    CustomerSocialIdentity.status == SocialBenefitService.ACTIVE,
+                    or_(
+                        CustomerSocialIdentity.valid_to.is_(None),
+                        CustomerSocialIdentity.valid_to > now_cutoff,
+                    ),
+                )
+            elif st == SocialBenefitService.EXPIRED:
+                # 兼容定时任务尚未执行的窗口：已过 valid_to 的 ACTIVE 视为 EXPIRED
+                cond = or_(
+                    CustomerSocialIdentity.status == SocialBenefitService.EXPIRED,
+                    and_(
+                        CustomerSocialIdentity.status == SocialBenefitService.ACTIVE,
+                        CustomerSocialIdentity.valid_to.isnot(None),
+                        CustomerSocialIdentity.valid_to <= now_cutoff,
+                    ),
+                )
+            else:
+                cond = CustomerSocialIdentity.status == st
+            q = q.where(cond)
+            cq = cq.where(cond)
         if customer_id:
             q = q.where(CustomerSocialIdentity.customer_id == int(customer_id))
             cq = cq.where(CustomerSocialIdentity.customer_id == int(customer_id))
@@ -383,6 +441,14 @@ class SocialBenefitService:
             )
         ).scalars().all()
         items = [SocialBenefitService._identity_payload(r, staff=True) for r in rows]
+        # 读时派生：即使定时任务尚未落库，有效期已过的认定也不得显示「已生效」
+        for it, row in zip(items, rows):
+            if (
+                row.status == SocialBenefitService.ACTIVE
+                and row.valid_to is not None
+                and row.valid_to <= now_cutoff
+            ):
+                it["status"] = SocialBenefitService.EXPIRED
         # 待审列表补姓名/手机，方便店员核对（不改表结构）
         cids = sorted({int(r.customer_id) for r in rows if r.customer_id})
         if cids:
@@ -477,7 +543,18 @@ class SocialBenefitService:
                 .order_by(CustomerSocialIdentity.id.desc())
             )
         ).scalars().all()
-        return [SocialBenefitService._identity_payload(r, staff=False) for r in rows]
+        now_cutoff = naive_local_now()
+        items: list[dict] = []
+        for r in rows:
+            item = SocialBenefitService._identity_payload(r, staff=False)
+            if (
+                r.status == SocialBenefitService.ACTIVE
+                and r.valid_to is not None
+                and r.valid_to <= now_cutoff
+            ):
+                item["status"] = SocialBenefitService.EXPIRED
+            items.append(item)
+        return items
 
     @staticmethod
     async def active_codes(db: AsyncSession, customer_id: int) -> list[str]:
@@ -1164,11 +1241,23 @@ class SocialBenefitService:
         ).scalar_one_or_none()
         if not tmpl:
             return {"skipped": "template_missing", "name": name}
+        now_cutoff = naive_local_now()
         identities = list(
             (
                 await db.execute(
                     select(CustomerSocialIdentity.customer_id)
-                    .where(CustomerSocialIdentity.status == SocialBenefitService.ACTIVE)
+                    .where(
+                        CustomerSocialIdentity.status == SocialBenefitService.ACTIVE,
+                        # 定时任务有窗口期，这里直接按有效期过滤，避免给已过期身份发券
+                        or_(
+                            CustomerSocialIdentity.valid_to.is_(None),
+                            CustomerSocialIdentity.valid_to > now_cutoff,
+                        ),
+                        or_(
+                            CustomerSocialIdentity.valid_from.is_(None),
+                            CustomerSocialIdentity.valid_from <= now_cutoff,
+                        ),
+                    )
                     .distinct()
                 )
             ).scalars().all()

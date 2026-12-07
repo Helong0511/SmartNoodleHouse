@@ -130,6 +130,28 @@ TASK_CATALOG: list[dict] = [
         "default_schedule": {"type": "interval", "unit": "minutes", "every": 15},
     },
     {
+        "id": "expire_customer_coupons",
+        "title": "优惠券/代金券到期作废",
+        "category": "营销",
+        "description": "将 expires_at 已过的 AVAILABLE 优惠券与代金券批量置为 EXPIRED（不动下单预占的 RESERVED）。",
+        # 券的 expires_at 精确到秒，按分钟扫描即可保证落库状态最多滞后 1 分钟
+        "default_schedule": {"type": "interval", "unit": "minutes", "every": 1},
+    },
+    {
+        "id": "expire_flash_sale_claims",
+        "title": "抢购资格到期失效",
+        "category": "营销",
+        "description": "将 expires_at 已过的 CLAIMED 限量抢购资格置为 EXPIRED（名额不返还，与核销口径一致）。",
+        "default_schedule": {"type": "interval", "unit": "minutes", "every": 1},
+    },
+    {
+        "id": "expire_social_identities",
+        "title": "公益身份有效期清理",
+        "category": "营销",
+        "description": "将 valid_to 已过的 ACTIVE 公益身份认定置为 EXPIRED（不影响已核销台账）。",
+        "default_schedule": {"type": "interval", "unit": "minutes", "every": 5},
+    },
+    {
         "id": "archive_old_orders",
         "title": "历史订单冷库快照",
         "category": "归档",
@@ -690,6 +712,60 @@ def register_tasks(scheduler) -> None:
                 if n:
                     await db.commit()
                     logger.info("Role delegations expired: %s", n)
+
+    @scheduler.scheduled_job(
+        "interval",
+        minutes=1,
+        id="expire_customer_coupons",
+        name="优惠券/代金券到期作废",
+    )
+    @_leader_job
+    async def expire_customer_coupons():
+        from app.services.coupon_service import CouponService
+        from app.services.scheduler_admin import exclusive_scheduler_job
+
+        async with exclusive_scheduler_job("expire_customer_coupons", ttl=240):
+            async with AsyncSessionLocal() as db:
+                n = await CouponService.expire_stale(db)
+                if n:
+                    await db.commit()
+                    logger.info("Customer coupons expired: %s", n)
+
+    @scheduler.scheduled_job(
+        "interval",
+        minutes=1,
+        id="expire_flash_sale_claims",
+        name="抢购资格到期失效",
+    )
+    @_leader_job
+    async def expire_flash_sale_claims():
+        from app.services.flash_sale_service import FlashSaleService
+        from app.services.scheduler_admin import exclusive_scheduler_job
+
+        async with exclusive_scheduler_job("expire_flash_sale_claims", ttl=240):
+            async with AsyncSessionLocal() as db:
+                n = await FlashSaleService.expire_stale(db)
+                if n:
+                    await db.commit()
+                    logger.info("Flash sale claims expired: %s", n)
+
+    @scheduler.scheduled_job(
+        "interval",
+        minutes=5,
+        id="expire_social_identities",
+        name="公益身份有效期清理",
+    )
+    @_leader_job
+    async def expire_social_identities():
+        from app.services.scheduler_admin import exclusive_scheduler_job
+        from app.services.social_benefit_service import SocialBenefitService
+
+        async with exclusive_scheduler_job("expire_social_identities", ttl=240):
+            async with AsyncSessionLocal() as db:
+                n = await SocialBenefitService.expire_stale(db)
+                if n:
+                    await db.commit()
+                    logger.info("Social identities expired: %s", n)
 
     @scheduler.scheduled_job(
         "cron",

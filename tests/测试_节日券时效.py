@@ -264,3 +264,91 @@ async def test_cross_campaign_same_template_skipped(db_session, monkeypatch):
         "template_held",
         "season_already_issued",
     )
+
+
+@pytest.mark.asyncio
+async def test_expire_stale_only_touches_overdue_available(db_session):
+    """定时任务只作废「已过期 + AVAILABLE」，不动未到期和下单预占（RESERVED）。"""
+    seed = await _seed(db_session)
+    now = naive_local_now()
+    overdue = CustomerCoupon(
+        customer_id=int(seed["customer"].id),
+        template_id=int(seed["tmpl"].id),
+        coupon_no="C-OVERDUE-EXP",
+        status="AVAILABLE",
+        expires_at=now - timedelta(days=1),
+    )
+    future = CustomerCoupon(
+        customer_id=int(seed["customer"].id),
+        template_id=int(seed["tmpl"].id),
+        coupon_no="C-FUTURE-EXP",
+        status="AVAILABLE",
+        expires_at=now + timedelta(days=3),
+    )
+    reserved = CustomerCoupon(
+        customer_id=int(seed["customer"].id),
+        template_id=int(seed["tmpl"].id),
+        coupon_no="C-RESERVED-EXP",
+        status="RESERVED",
+        expires_at=now - timedelta(days=1),
+    )
+    db_session.add_all([overdue, future, reserved])
+    await db_session.commit()
+
+    changed = await CouponService.expire_stale(db_session)
+    await db_session.commit()
+    assert changed == 1
+
+    await db_session.refresh(overdue)
+    await db_session.refresh(future)
+    await db_session.refresh(reserved)
+    assert overdue.status == "EXPIRED"
+    assert overdue.status_reason == "expired"
+    assert future.status == "AVAILABLE"
+    assert reserved.status == "RESERVED"
+
+    # 幂等：再跑一次不再产生变更
+    assert await CouponService.expire_stale(db_session) == 0
+
+
+@pytest.mark.asyncio
+async def test_admin_coupon_list_marks_overdue_available_as_expired(db_session):
+    """定时任务未执行时，管理端列表也要把过期券显示为已过期，且筛选口径一致。"""
+    seed = await _seed(db_session)
+    now = naive_local_now()
+    overdue = CustomerCoupon(
+        customer_id=int(seed["customer"].id),
+        template_id=int(seed["tmpl"].id),
+        coupon_no="C-OVERDUE-ADMIN",
+        status="AVAILABLE",
+        expires_at=now - timedelta(days=2),
+    )
+    future = CustomerCoupon(
+        customer_id=int(seed["customer"].id),
+        template_id=int(seed["tmpl"].id),
+        coupon_no="C-FUTURE-ADMIN",
+        status="AVAILABLE",
+        expires_at=now + timedelta(days=2),
+    )
+    db_session.add_all([overdue, future])
+    await db_session.commit()
+
+    items, total = await CouponService.list_customer_coupons_admin(
+        db_session, status="AVAILABLE", page_size=100
+    )
+    assert total == 1
+    assert [it["coupon_no"] for it in items] == ["C-FUTURE-ADMIN"]
+    assert items[0]["status"] == "AVAILABLE"
+
+    items, total = await CouponService.list_customer_coupons_admin(
+        db_session, status="EXPIRED", page_size=100
+    )
+    assert total == 1
+    assert [it["coupon_no"] for it in items] == ["C-OVERDUE-ADMIN"]
+    # 落库仍是 AVAILABLE，但展示层必须派生为 EXPIRED
+    assert items[0]["status"] == "EXPIRED"
+
+    items, _ = await CouponService.list_customer_coupons_admin(db_session, page_size=100)
+    by_no = {it["coupon_no"]: it["status"] for it in items}
+    assert by_no["C-OVERDUE-ADMIN"] == "EXPIRED"
+    assert by_no["C-FUTURE-ADMIN"] == "AVAILABLE"

@@ -62,6 +62,35 @@ def _make_sqlite_pk_autoincrement():
 
 _make_sqlite_pk_autoincrement()
 
+# MySQL 用 STORED 生成列 + UNIQUE 实现 6 组幂等/总部唯一约束，SQLite 没有
+# MySQL 的 IF() 语义，ORM 也不映射这些列（除 option_groups.store_scope）。
+# 这里用 SQLite 的部分唯一索引 / 表达式索引补齐等价防线，使并发回调、
+# 重复入账、总部档位重名等场景在测试环境也能复现生产的唯一约束冲突。
+_SQLITE_PARITY_INDEXES = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_bl_pay_order "
+    "ON balance_ledger(order_id) WHERE entry_type = 'PAY'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_bl_topup_recharge "
+    "ON balance_ledger(recharge_order_id) WHERE entry_type = 'TOPUP'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_cashier_shift_one_open "
+    "ON cashier_shifts(operator_id) WHERE status = 'OPEN'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_pl_earn_order "
+    "ON point_ledger(order_id) WHERE entry_type = 'EARN'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_rp_scope_name "
+    "ON recharge_packages(COALESCE(store_id, 0), name)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_rp_scope_pay "
+    "ON recharge_packages(COALESCE(store_id, 0), pay_amount)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_og_store_code "
+    "ON option_groups(COALESCE(store_id, 0), code)",
+    # 新增：每桌仅允许一个 OPEN 桌局（sql/struct.sql 的 open_table_key 生成列）
+    "CREATE UNIQUE INDEX IF NOT EXISTS uk_tp_one_open_per_table "
+    "ON table_parties(table_id) WHERE status = 'OPEN'",
+)
+
+
+def _apply_sqlite_parity_indexes(sync_conn):
+    for statement in _SQLITE_PARITY_INDEXES:
+        sync_conn.exec_driver_sql(statement)
+
 
 @pytest.fixture
 def event_loop():
@@ -81,6 +110,8 @@ async def db_session():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            if TEST_DATABASE_URL.startswith("sqlite"):
+                await conn.run_sync(_apply_sqlite_parity_indexes)
         async with test_session_local() as session:
             yield session
         async with engine.begin() as conn:

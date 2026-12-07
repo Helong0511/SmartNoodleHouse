@@ -1,4 +1,5 @@
 """社会贡献 P0：限次、互斥、台账、门店隔离、幂等；小程序申请→审核。"""
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -6,7 +7,7 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from app.core.exceptions import AppException
-from app.core.response import money
+from app.core.response import money, naive_local_now
 from app.models import (
     Customer,
     CustomerSocialIdentity,
@@ -735,3 +736,54 @@ async def test_公益台账冲减失败时取消事务必须回滚(db_session, s
     await db_session.refresh(red)
     assert order.status == "PENDING_PAYMENT"
     assert red.status == SocialBenefitService.REDEEM_PENDING
+
+
+@pytest.mark.asyncio
+async def test_公益身份有效期过期显示与落库(db_session, sb):
+    """valid_to 已过的 ACTIVE 认定：列表派生为已过期，定时任务落库 EXPIRED。"""
+    now = naive_local_now()
+    overdue = CustomerSocialIdentity(
+        customer_id=sb["c1"].id,
+        identity_code="SANITATION",
+        store_id=sb["store1"].id,
+        status="ACTIVE",
+        verify_method="MINI",
+        valid_from=now - timedelta(days=30),
+        valid_to=now - timedelta(days=1),
+    )
+    valid = CustomerSocialIdentity(
+        customer_id=sb["c1"].id,
+        identity_code="SANITATION",
+        store_id=sb["store1"].id,
+        status="ACTIVE",
+        verify_method="MINI",
+        valid_from=now - timedelta(days=1),
+        valid_to=now + timedelta(days=30),
+    )
+    db_session.add_all([overdue, valid])
+    await db_session.commit()
+
+    # 定时任务未跑：列表也要把过期认定显示为 EXPIRED，且筛选口径一致
+    items, total = await SocialBenefitService.list_identities(
+        db_session, store_id=sb["store1"].id, status="EXPIRED", page_size=50
+    )
+    assert total == 1
+    assert len(items) == 1
+    assert items[0]["status"] == "EXPIRED"
+    assert str(items[0]["id"]) == str(overdue.id)
+
+    items, total = await SocialBenefitService.list_identities(
+        db_session, store_id=sb["store1"].id, status="ACTIVE", page_size=50
+    )
+    assert total == 1
+    assert str(items[0]["id"]) == str(valid.id)
+
+    changed = await SocialBenefitService.expire_stale(db_session)
+    await db_session.commit()
+    assert changed == 1
+    await db_session.refresh(overdue)
+    await db_session.refresh(valid)
+    assert overdue.status == "EXPIRED"
+    assert valid.status == "ACTIVE"
+    # 幂等：再跑一次不再产生变更
+    assert await SocialBenefitService.expire_stale(db_session) == 0

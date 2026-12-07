@@ -18,6 +18,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    CheckConstraint,
 )
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -25,13 +26,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 from app.models.base import TimestampMixin
 
-class WebhookInbox(Base):
+class WebhookInbox(Base, TimestampMixin):
     __tablename__ = "webhook_inbox"
     __table_args__ = (
         UniqueConstraint("channel", "event_id"),
         Index("ix_wi_received_at_status", "received_at", "status"),
         Index("ix_wi_locked_at_locked_by", "locked_at", "locked_by"),
         Index("ix_wi_next_retry_at_status", "next_retry_at", "status"),
+        CheckConstraint("attempt_count >= 0", name="chk_wi_attempts"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -54,7 +56,7 @@ class WebhookInbox(Base):
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class ProcessedMessage(Base):
+class ProcessedMessage(Base, TimestampMixin):
     """通用消息幂等：MySQL UNIQUE 为事实源，Redis 仅作已处理缓存。"""
 
     __tablename__ = "processed_messages"
@@ -71,10 +73,9 @@ class ProcessedMessage(Base):
     scope: Mapped[str] = mapped_column(String(64))
     message_id: Mapped[str] = mapped_column(String(128))
     meta_json: Mapped[str | None] = mapped_column(String(500), default=None)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class OutboxEvent(Base):
+class OutboxEvent(Base, TimestampMixin):
     """DB 事务型 outbox：与业务状态同事务写入，由 worker 原子 claim 异步消费。
 
     用于支付成功副作用（积分/券核销/口味）与退款补偿，避免 Redis list 丢消息。
@@ -86,6 +87,7 @@ class OutboxEvent(Base):
         UniqueConstraint("aggregate_type", "aggregate_id", "event_kind", name="uq_outbox_agg"),
         Index("idx_oe_status_retry", "status", "next_retry_at"),
         Index("idx_oe_status_locked", "status", "locked_at"),
+        CheckConstraint("attempt_count >= 0 AND max_attempts >= 0", name="chk_oe_attempts"),
     )
 
     id: Mapped[int] = mapped_column(
@@ -109,8 +111,4 @@ class OutboxEvent(Base):
     )
     locked_by: Mapped[str | None] = mapped_column(String(64))
     last_error: Mapped[str | None] = mapped_column(String(500))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

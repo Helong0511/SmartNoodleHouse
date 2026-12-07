@@ -32,7 +32,7 @@
 ## 技术栈与目录
 
 - 后端：Python 3.11+、FastAPI、SQLAlchemy 2.x、Alembic。
-- 数据库：MySQL 8.x；Redis 7.x 用于缓存、限流、锁和跨进程协调。
+- 数据库：MySQL 8.4 LTS（8.0 社区版已于 2026-04-30 EOL；CI 基线为 `mysql:8.4`）；Redis 7.x 用于缓存、限流、锁和跨进程协调。
 - 管理后台：Vue 3、TypeScript、Vite、Element Plus。
 - 小程序：微信原生小程序目录 miniprogram-wechat/；支付宝原生小程序目录 miniprogram-alipay/。
 - 广告追踪 DLL：Rust crate 位于 tests/广告追踪/ad_tracking_dll/，通过 Python FFI 测试。

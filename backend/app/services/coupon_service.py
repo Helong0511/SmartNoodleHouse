@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.biz_no import generate_no
@@ -676,6 +676,45 @@ class CouponService:
         return issued
 
     @staticmethod
+    async def expire_stale(
+        db: AsyncSession, *, now: datetime | None = None, limit: int = 5000
+    ) -> int:
+        """把 expires_at 已过的可用券批量置为 EXPIRED（幂等，供定时任务调用）。
+
+        只处理 AVAILABLE：RESERVED 是进行中订单的预占，须由订单超时/取消流程回滚，
+        此处直接作废会导致在途订单的券被误废。
+        """
+        cutoff = now if now is not None else naive_local_now()
+        ids = list(
+            (
+                await db.execute(
+                    select(CustomerCoupon.id)
+                    .where(
+                        CustomerCoupon.status == "AVAILABLE",
+                        CustomerCoupon.expires_at.isnot(None),
+                        CustomerCoupon.expires_at <= cutoff,
+                    )
+                    .limit(limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not ids:
+            return 0
+        result = await db.execute(
+            update(CustomerCoupon)
+            .where(
+                CustomerCoupon.id.in_(ids),
+                # 二次确认：选中后券可能已被下单流程转为 RESERVED/USED，不能覆盖
+                CustomerCoupon.status == "AVAILABLE",
+            )
+            .values(status="EXPIRED", status_reason="expired")
+            .execution_options(synchronize_session=False)
+        )
+        return int(result.rowcount or 0)
+
+    @staticmethod
     async def list_customer_coupons_admin(
         db: AsyncSession,
         *,
@@ -722,8 +761,28 @@ class CouponService:
                 q = q.where(CustomerCoupon.issued_at_store_id.is_(None))
         if coupon_type and coupon_type.strip():
             q = q.where(CouponTemplate.coupon_type == coupon_type.strip().upper())
+        now_cutoff = naive_local_now()
         if status:
-            q = q.where(CustomerCoupon.status == status.strip().upper())
+            st = status.strip().upper()
+            if st == "AVAILABLE":
+                # 已过期但尚未落库的券不能再算「可用」
+                q = q.where(
+                    CustomerCoupon.status == "AVAILABLE",
+                    CustomerCoupon.expires_at > now_cutoff,
+                )
+            elif st == "EXPIRED":
+                # 兼容定时任务尚未执行的窗口：已过期的 AVAILABLE 视为 EXPIRED
+                q = q.where(
+                    or_(
+                        CustomerCoupon.status == "EXPIRED",
+                        and_(
+                            CustomerCoupon.status == "AVAILABLE",
+                            CustomerCoupon.expires_at <= now_cutoff,
+                        ),
+                    )
+                )
+            else:
+                q = q.where(CustomerCoupon.status == st)
         if keyword and keyword.strip():
             kw = f"%{keyword.strip()}%"
             q = q.where(
@@ -750,6 +809,11 @@ class CouponService:
         )
         items = []
         for cc, tmpl, cust in rows:
+            # 读时派生：即使定时任务尚未落库，过期券也不得显示「可用」
+            eff_status = cc.status
+            if eff_status == "AVAILABLE" and cc.expires_at is not None:
+                if ensure_local_aware(cc.expires_at) <= now_local():
+                    eff_status = "EXPIRED"
             items.append(
                 {
                     "id": cc.id,
@@ -762,7 +826,7 @@ class CouponService:
                     "template_name": tmpl.name,
                     "coupon_type": tmpl.coupon_type,
                     "summary": CouponService.summary_label(tmpl),
-                    "status": cc.status,
+                    "status": eff_status,
                     "obtained_at": serialize_dt(cc.obtained_at) if cc.obtained_at else None,
                     "expires_at": serialize_dt(cc.expires_at) if cc.expires_at else None,
                     "used_order_id": cc.used_order_id,

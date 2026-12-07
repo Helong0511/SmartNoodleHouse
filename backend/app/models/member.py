@@ -18,13 +18,14 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    CheckConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.models.base import TimestampMixin
 
-class MemberLevel(Base):
+class MemberLevel(Base, TimestampMixin):
     __tablename__ = "member_levels"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(50))
@@ -32,7 +33,7 @@ class MemberLevel(Base):
     discount_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("1.00"))
 
 
-class CouponTemplate(Base):
+class CouponTemplate(Base, TimestampMixin):
     __tablename__ = "coupon_templates"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     # NULL=总部/全店可见；非空=仅该门店
@@ -59,11 +60,13 @@ class CouponTemplate(Base):
     annual_end_day: Mapped[int | None] = mapped_column(Integer, default=None)
 
 
-class CustomerCoupon(Base):
+class CustomerCoupon(Base, TimestampMixin):
     __tablename__ = "customer_coupons"
     __table_args__ = (
         Index("ix_cc_customer_expires_status", "customer_id", "expires_at", "status"),
         Index("ix_cc_customer_template", "customer_id", "template_id"),
+        # 定时任务按 status+expires_at 全局扫过期券，需与客户维度的索引分开
+        Index("ix_cc_status_expires", "status", "expires_at"),
     )
     # 同模板可持有多张（满减/折扣/代金券均由业务按张核销）
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -98,10 +101,12 @@ class OrderMilestoneReward(Base, TimestampMixin):
     status: Mapped[int] = mapped_column(Integer, default=1)
 
 
-class PointLedger(Base):
+class PointLedger(Base, TimestampMixin):
     """会员积分流水（与 customers.points 对账）"""
     __tablename__ = "point_ledger"
-    __table_args__ = (Index("ix_pl_created_at_customer_id", "created_at", "customer_id"),)
+    __table_args__ = (Index("ix_pl_created_at_customer_id", "created_at", "customer_id"),
+        CheckConstraint("balance_after >= 0", name="chk_pl_balance_nonneg"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     customer_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("customers.id"))
     # Preserve the account whose historical balance_after snapshot this row records.
@@ -115,14 +120,15 @@ class PointLedger(Base):
     delta: Mapped[int] = mapped_column(Integer)
     balance_after: Mapped[int] = mapped_column(Integer)
     entry_type: Mapped[str] = mapped_column(String(30))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class BalanceLedger(Base):
+class BalanceLedger(Base, TimestampMixin):
     """会员储值流水（本金/赠送金，与 customers.balance_* 对账）"""
 
     __tablename__ = "balance_ledger"
-    __table_args__ = (Index("ix_bl_created_at_customer_id", "created_at", "customer_id"),)
+    __table_args__ = (Index("ix_bl_created_at_customer_id", "created_at", "customer_id"),
+        CheckConstraint("principal_after >= 0 AND gift_after >= 0", name="chk_bl_after_nonneg"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     customer_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("customers.id"), index=True)
     # Preserve the account whose historical principal_after/gift_after snapshot this row records.
@@ -144,7 +150,6 @@ class BalanceLedger(Base):
     principal_after: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     gift_after: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     remark: Mapped[str | None] = mapped_column(String(255), default=None)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class RechargePackage(Base, TimestampMixin):
@@ -185,7 +190,7 @@ class RechargeOrder(Base, TimestampMixin):
     idempotency_key: Mapped[str | None] = mapped_column(String(64), default=None)
 
 
-class FinancialLedger(Base):
+class FinancialLedger(Base, TimestampMixin):
     """统一财务分录（收款/退款/调账）"""
     __tablename__ = "financial_ledger"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -201,7 +206,6 @@ class FinancialLedger(Base):
     delivery_order_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("delivery_orders.id"))
     delivery_refund_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("delivery_refunds.id"))
     remark: Mapped[str | None] = mapped_column(String(500))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # 幂等唯一约束：并发回调下防重复入账（MySQL 唯一索引对 NULL 不生效，业务键缺失的行不受限）
     __table_args__ = (
         UniqueConstraint("entry_type", "payment_id", name="uq_fin_ledger_entry_payment"),

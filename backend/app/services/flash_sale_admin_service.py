@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -27,7 +27,11 @@ from app.models import (
     Store,
     User,
 )
-from app.services.flash_sale_service import _CONSUMED_STATUSES
+from app.services.flash_sale_service import (
+    STATUS_CLAIMED,
+    STATUS_EXPIRED,
+    _CONSUMED_STATUSES,
+)
 from app.services.marketing_service import MarketingService
 
 _STATUS_LABEL = {
@@ -324,8 +328,27 @@ class FlashSaleAdminService:
         if campaign_id:
             base = base.where(FlashSaleClaim.campaign_id == int(campaign_id))
         st = (status or "").strip().upper()
+        now_cutoff = naive_local_now()
         if st:
-            base = base.where(FlashSaleClaim.status == st)
+            if st == STATUS_CLAIMED:
+                # 已过时限但尚未落库的资格不能再算「待核销」
+                base = base.where(
+                    FlashSaleClaim.status == STATUS_CLAIMED,
+                    FlashSaleClaim.expires_at > now_cutoff,
+                )
+            elif st == STATUS_EXPIRED:
+                # 兼容定时任务尚未执行的窗口：已过期的 CLAIMED 视为 EXPIRED
+                base = base.where(
+                    or_(
+                        FlashSaleClaim.status == STATUS_EXPIRED,
+                        and_(
+                            FlashSaleClaim.status == STATUS_CLAIMED,
+                            FlashSaleClaim.expires_at <= now_cutoff,
+                        ),
+                    )
+                )
+            else:
+                base = base.where(FlashSaleClaim.status == st)
         kw = (keyword or "").strip()
         if kw:
             like = f"%{kw}%"

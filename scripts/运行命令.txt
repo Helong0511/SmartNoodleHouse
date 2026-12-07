@@ -269,12 +269,16 @@ http://127.0.0.1:5173/display?store_id=1&token=VOpC_mpYINx2LA67gI-bNeeXqJI7qkLb
 选择 餐品后   点击 【加入购物车】按钮成功后 直接跳转到  购物车页面
 微信、支付宝 小程序 同步
 
+# 后端启动命令
 cd E:\SmartNoodleHouse\backend; python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app --reload-dir ../camera
 
 cd E:\SmartNoodleHouse\frontend
 npm install
 npm run build
 npm run dev -- --host 0.0.0.0 --port 5173
+
+# 前端启动命令
+cd E:\SmartNoodleHouse\frontend; npm run dev -- --host 0.0.0.0 --port 5173
 
 # ---- 以下勿再粘贴真实密钥 / 手机号 / 付款码 ----
 # 应用公钥 / 应用私钥 / 支付宝公钥：仅保存在本地 .env，勿写入本文件。

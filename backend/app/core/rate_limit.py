@@ -143,14 +143,54 @@ if tokens >= 1 then
 else
   retry_ms = math.ceil((1 - tokens) * window_ms / capacity)
 end
-redis.call('HSET', KEYS[1], 'tokens', tostring(tokens), 'last_ms', tostring(now_ms))
+-- 兼容 Redis 3.x（Windows 3.0.504 常见）：HSET 多字段需 4.0+，拆成两条。
+redis.call('HSET', KEYS[1], 'tokens', tostring(tokens))
+redis.call('HSET', KEYS[1], 'last_ms', tostring(now_ms))
 redis.call('PEXPIRE', KEYS[1], window_ms * 2)
 return {allowed, retry_ms}
 """
 
+# Redis 3.x 兜底脚本：TIME 属非确定性命令，其后不允许任何写命令。
+# 改由客户端传入 now_ms（ARGV[3]），牺牲跨进程时钟一致性换取兼容。
+# 探测到服务端不支持 TIME 版脚本时自动切换（见下方 _use_fallback）。
+_TOKEN_BUCKET_FALLBACK = """
+local now_ms = tonumber(ARGV[3])
+local capacity = tonumber(ARGV[1])
+local window_ms = tonumber(ARGV[2])
+local tokens = tonumber(redis.call('HGET', KEYS[1], 'tokens'))
+local last_ms = tonumber(redis.call('HGET', KEYS[1], 'last_ms'))
+if tokens == nil or last_ms == nil then
+  tokens = capacity
+  last_ms = now_ms
+end
+local elapsed = math.max(0, now_ms - last_ms)
+tokens = math.min(capacity, tokens + elapsed * capacity / window_ms)
+local allowed = 0
+local retry_ms = 0
+if tokens >= 1 then
+  tokens = tokens - 1
+  allowed = 1
+else
+  retry_ms = math.ceil((1 - tokens) * window_ms / capacity)
+end
+redis.call('HSET', KEYS[1], 'tokens', tostring(tokens))
+redis.call('HSET', KEYS[1], 'last_ms', tostring(now_ms))
+redis.call('PEXPIRE', KEYS[1], window_ms * 2)
+return {allowed, retry_ms}
+"""
+
+# 进程级缓存：None=未探测，False=TIME 版可用，True=需兜底版
+_use_fallback_script: bool | None = None
+
+
+def _is_non_deterministic_error(e: Exception) -> bool:
+    msg = str(e).lower()
+    return "non deterministic" in msg or "not allowed after" in msg
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        global _use_fallback_script
         try:
             from app.services.system_settings_service import SystemSettingsService
 
@@ -177,9 +217,23 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             r = await get_redis()
             # v2 独立键类型，避免旧版 INCR 字符串键在滚动发布时触发 WRONGTYPE。
             key = f"{key}:tb2"
-            allowed, retry_ms = await r.eval(
-                _TOKEN_BUCKET, 1, key, limit, window * 1000
-            )
+            if _use_fallback_script:
+                allowed, retry_ms = await r.eval(
+                    _TOKEN_BUCKET_FALLBACK, 1, key, limit, window * 1000, int(time.time() * 1000)
+                )
+            else:
+                try:
+                    allowed, retry_ms = await r.eval(
+                        _TOKEN_BUCKET, 1, key, limit, window * 1000
+                    )
+                except Exception as script_err:
+                    if not _is_non_deterministic_error(script_err):
+                        raise
+                    # Redis 3.x：TIME 后禁止写命令 → 切换客户端时钟脚本并重试一次
+                    _use_fallback_script = True
+                    allowed, retry_ms = await r.eval(
+                        _TOKEN_BUCKET_FALLBACK, 1, key, limit, window * 1000, int(time.time() * 1000)
+                    )
             if not int(allowed):
                 response = json_error_response(
                     request,

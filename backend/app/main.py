@@ -495,7 +495,12 @@ async def lifespan(app: FastAPI):
         """抢到锁后启动调度器 / TTS / 识别 / 摄像头。"""
         nonlocal is_leader, _leader_promote_task
         global tts_task, recognition_task, _leader_warmup_task, _leader_stop, _leader_renew_task
+        from app.core.config import get_settings
         from app.core.leader_lock import is_leader_held, set_leader_held, set_on_leader_lost
+
+        # 函数下方 L608 的 try 块才对 settings 赋值；若不在此处先赋值，
+        # Python 会把 settings 当作整个函数的局部变量，首次引用即 UnboundLocalError。
+        settings = get_settings()
 
         # 成为 Leader 后停掉 standby 争抢。Promotion loop 可能正是当前 task，
         # 不能取消/await 自己，否则会触发 self-await RuntimeError。

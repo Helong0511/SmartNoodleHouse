@@ -18,6 +18,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    CheckConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -37,6 +38,7 @@ class Order(Base, TimestampMixin):
         Index("ix_orders_created_at_status", "created_at", "status"),
         Index("ix_orders_paid_at_store_id", "paid_at", "store_id"),
         Index("ix_orders_marketing_campaign", "marketing_campaign_id"),
+        CheckConstraint("subtotal >= 0 AND discount_amount >= 0 AND total_amount >= 0 AND coupon_discount >= 0 AND voucher_discount >= 0 AND packing_fee >= 0", name="chk_orders_amounts"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     order_no: Mapped[str] = mapped_column(String(40), unique=True)
@@ -77,8 +79,12 @@ class Order(Base, TimestampMixin):
     flash_claim_id: Mapped[int | None] = mapped_column(BigInteger, default=None)
 
 
-class OrderItem(Base):
+class OrderItem(Base, TimestampMixin):
     __tablename__ = "order_items"
+    __table_args__ = (
+        CheckConstraint("quantity >= 1", name="chk_oi_qty_pos"),
+        CheckConstraint("unit_price_snapshot >= 0 AND subtotal >= 0", name="chk_oi_amounts"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     order_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("orders.id", ondelete="CASCADE"), index=True)
     product_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("products.id"), index=True)
@@ -89,7 +95,7 @@ class OrderItem(Base):
     remark: Mapped[str | None] = mapped_column(String(255))
 
 
-class OrderItemOption(Base):
+class OrderItemOption(Base, TimestampMixin):
     __tablename__ = "order_item_options"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     order_item_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("order_items.id", ondelete="CASCADE"), index=True)
@@ -100,7 +106,7 @@ class OrderItemOption(Base):
     quantity: Mapped[int] = mapped_column(Integer, default=1)
 
 
-class OrderStatusHistory(Base):
+class OrderStatusHistory(Base, TimestampMixin):
     __tablename__ = "order_status_history"
     __table_args__ = (Index("ix_osh_created_at_order_id", "created_at", "order_id"),)
 
@@ -111,7 +117,6 @@ class OrderStatusHistory(Base):
     source: Mapped[str] = mapped_column(String(30))
     operator_id: Mapped[int | None] = mapped_column(BigInteger)
     remark: Mapped[str | None] = mapped_column(String(255))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class PrintJob(Base, TimestampMixin):
@@ -145,7 +150,7 @@ class PrintJob(Base, TimestampMixin):
     succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class ArchivedOrderSnapshot(Base):
+class ArchivedOrderSnapshot(Base, TimestampMixin):
     __tablename__ = "archived_order_snapshots"
     __table_args__ = (
         UniqueConstraint("order_id", name="uk_aos_order_id"),

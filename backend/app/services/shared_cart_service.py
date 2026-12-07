@@ -14,6 +14,7 @@ from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
@@ -203,26 +204,39 @@ class SharedCartService:
         expires = now + timedelta(hours=PARTY_HOURS)
 
         if not party:
-            party = TableParty(
-                store_id=store_id,
-                table_id=table_id,
-                host_customer_id=cid,
-                status="OPEN",
-                revision=1,
-                expires_at=expires,
-            )
-            db.add(party)
-            await db.flush()
-            db.add(
-                TablePartyMember(
-                    party_id=int(party.id),
-                    customer_id=cid,
-                    role="HOST",
-                    nickname_snap=nick,
-                    joined_at=now,
-                )
-            )
-            await db.flush()
+            # 结构真源有 uk_tp_one_open_per_table（每桌仅一个 OPEN 桌局）。
+            # 并发扫码时两个事务可能同时通过上面的查询，此时由唯一索引兜底；
+            # 用 savepoint 让冲突只回滚创建动作，并转成可重试的 409，
+            # 避免把 IntegrityError 暴露成 500，也避免 REPEATABLE READ 下
+            # 用旧快照去「重新查一遍」读到空结果。
+            try:
+                async with db.begin_nested():
+                    party = TableParty(
+                        store_id=store_id,
+                        table_id=table_id,
+                        host_customer_id=cid,
+                        status="OPEN",
+                        revision=1,
+                        expires_at=expires,
+                    )
+                    db.add(party)
+                    await db.flush()
+                    db.add(
+                        TablePartyMember(
+                            party_id=int(party.id),
+                            customer_id=cid,
+                            role="HOST",
+                            nickname_snap=nick,
+                            joined_at=now,
+                        )
+                    )
+                    await db.flush()
+            except IntegrityError as exc:
+                raise AppException(
+                    40921,
+                    "同桌正在初始化，请稍后重试",
+                    status_code=409,
+                ) from exc
             return await SharedCartService.cart_payload(db, party=party, viewer_id=cid)
 
         # 续期桌局
