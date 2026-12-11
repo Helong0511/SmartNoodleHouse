@@ -27,7 +27,7 @@
     "vite": "^8.4.0",
     "vitest": "^5.1.2",
     "vue-tsc": "^3.3.14",
-    "@playwright/test": "1.65.1"
+    "@playwright/test": "1.65.2"
   },
   "packageManager": "npm@11.19.1"
 }
