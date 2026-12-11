@@ -27,7 +27,7 @@ numpy>=2.4.6,<3.0
 # Python 3.13 移除了 stdlib audioop，使用兼容移植版；3.11/3.12 仍使用 stdlib。
 audioop-lts==0.2.2; python_version >= "3.13"
 # Pillow 13.0.0（2026-10-16）修复多项 JPEG/TIFF/OpenJPEG/PDF 等关键图像解析漏洞；生产 Python 3.11+
-cryptography>=50.0.2,<51
+cryptography>=51.0.1,<52
 Pillow>=13.0.0,<14.0
 pypinyin>=0.55.0,<1.0
 # 农历生日权益日判定：固定在跨平台通用发行线；1.0 的 PyPI 发布文件为 macOS ARM64 专用
